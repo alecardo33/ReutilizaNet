@@ -1,2571 +1,1134 @@
-import React, { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { supabase } from '../lib/supabase'
+import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { supabase } from '../lib/supabase';
 
-interface Equipment {
-  id: string
-  name: string
-  category: string
-  condition: string
-  cost: number
-  price: number
-  stock: number
-  created_at?: string
+interface InventoryItem {
+  id: string;
+  name: string;
+  category: string;
+  condition: string;
+  cost: number;
+  price: number;
+  stock: number;
+  serial_number?: string;
+  created_at?: string;
 }
 
-interface PurchaseRecord {
-  id: string
-  item_name: string
-  category: string
-  supplier: string
-  quantity: number
-  unit_cost: number
-  total_cost: number
-  amount_paid?: number
-  payment_status?: string
-  created_at: string
+interface PurchaseDraftLine {
+  tempId: string;
+  itemName: string;
+  category: string;
+  condition: string;
+  quantity: number;
+  unitCost: number;
+  salePrice: number;
+  serialNumber: string;
+  isNewProduct: boolean;
 }
+
+interface PurchaseNoteItem {
+  name: string;
+  category: string;
+  condition: string;
+  quantity: number;
+  unitCost: number;
+  salePrice: number;
+  subtotal: number;
+  serialNumber?: string;
+}
+
+interface PurchaseNote {
+  id: string;
+  createdAt: string;
+  supplier: string;
+  paymentStatus: 'Pagado' | 'Crédito Pendiente';
+  amountPaid: number;
+  totalCost: number;
+  pendingBalance: number;
+  notes?: string;
+  items: PurchaseNoteItem[];
+}
+
+interface CompanyConfig {
+  companyName: string;
+  nit: string;
+  address: string;
+  phone: string;
+  logoUrl: string;
+}
+
+const LOCAL_PURCHASE_NOTES_KEY = 'reutilizanet_purchase_notes_v1';
 
 export default function Inventory() {
-  const navigate = useNavigate()
-  const [userRole, setUserRole] = useState<string>('')
-  const [items, setItems] = useState<Equipment[]>([])
-  const [purchases, setPurchases] = useState<PurchaseRecord[]>([])
-  const [currency, setCurrency] = useState('Bs.')
-  const [companyInfo, setCompanyInfo] = useState({
-    company_name: 'REUTILIZANET',
+  const navigate = useNavigate();
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('Todas');
+  const [loading, setLoading] = useState(true);
+  const [statusBanner, setStatusBanner] = useState('');
+
+  // Datos generales de la Nota de Compra
+  const [supplier, setSupplier] = useState('');
+  const [paymentStatus, setPaymentStatus] = useState<'Pagado' | 'Crédito Pendiente'>('Pagado');
+  const [amountPaidInput, setAmountPaidInput] = useState('');
+  const [noteObservations, setNoteObservations] = useState('');
+
+  // Línea actual para agregar a la nota
+  const [selectedExistingId, setSelectedExistingId] = useState('');
+  const [lineName, setLineName] = useState('');
+  const [lineCategory, setLineCategory] = useState('Laptops');
+  const [lineCondition, setLineCondition] = useState('Medio uso');
+  const [lineQty, setLineQty] = useState('1');
+  const [lineCost, setLineCost] = useState('');
+  const [linePrice, setLinePrice] = useState('');
+  const [lineSerial, setLineSerial] = useState('');
+
+  // Ítems cargados en la nota actual
+  const [draftLines, setDraftLines] = useState<PurchaseDraftLine[]>([]);
+  const [savingNote, setSavingNote] = useState(false);
+
+  // Historial y modal imprimible de notas de compra
+  const [purchaseNotes, setPurchaseNotes] = useState<PurchaseNote[]>([]);
+  const [noteSearch, setNoteSearch] = useState('');
+  const [activePurchaseNote, setActivePurchaseNote] = useState<PurchaseNote | null>(null);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+
+  const [companyConfig, setCompanyConfig] = useState<CompanyConfig>({
+    companyName: 'ReutilizaNet',
     nit: '',
     address: 'La Paz - Bolivia',
     phone: '',
-    logo_url: ''
-  })
-  const [initialCapital, setInitialCapital] = useState(0)
-  const [totalSalesCollected, setTotalSalesCollected] = useState(0)
-  const [totalExpenses, setTotalExpenses] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-
-  // Pestaña activa en la vista derecha: 'stock' o 'purchases'
-  const [activeTab, setActiveTab] = useState<'stock' | 'purchases'>('stock')
-  const [purchaseFilter, setPurchaseFilter] = useState<'all' | 'pending'>('all')
-
-  // Formulario de Compra / Ingreso de Equipo o Periférico
-  const [purchaseMode, setPurchaseMode] = useState<'new' | 'existing'>('new')
-  const [existingItemId, setExistingItemId] = useState('')
-  const [name, setName] = useState('')
-  const [category, setCategory] = useState('Laptops')
-  const [categories, setCategories] = useState<string[]>([
-    'Laptops',
-    'PCs de Escritorio',
-    'Tablets',
-    'Monitores',
-    'Componentes',
-    'Periféricos'
-  ])
-  const [condition, setCondition] = useState('Reacondicionado - Grado A')
-  const [supplier, setSupplier] = useState('')
-  const [cost, setCost] = useState('')
-  const [price, setPrice] = useState('')
-  const [stock, setStock] = useState('1')
-
-  // Modalidad de pago de compra: 'cash' (Descuenta capital), 'credit' (A crédito - Cuentas por Pagar), 'none' (Ingreso sin afectación)
-  const [purchasePaymentType, setPurchasePaymentType] = useState<'cash' | 'credit' | 'none'>('cash')
-  const [initialSupplierDeposit, setInitialSupplierDeposit] = useState('')
-
-  // Modal para abonar / pagar compras a crédito (Cuentas por Pagar)
-  const [paySupplierModalOpen, setPaySupplierModalOpen] = useState(false)
-  const [targetCreditPurchase, setTargetCreditPurchase] = useState<PurchaseRecord | null>(null)
-  const [supplierInstallmentAmount, setSupplierInstallmentAmount] = useState('')
-  const [savingSupplierPayment, setSavingSupplierPayment] = useState(false)
-
-  // Filtros y búsqueda de inventario
-  const [searchTerm, setSearchTerm] = useState('')
-  const [filterCategory, setFilterCategory] = useState('Todas')
-  const [filterCondition, setFilterCondition] = useState('Todos')
-  const [onlyInStock, setOnlyInStock] = useState(false)
-
-  // Modal y Comprobante de Nota de Ingreso de Inventario (Múltiples ítems / Lote)
-  const [entryNoteModalOpen, setEntryNoteModalOpen] = useState(false)
-  const [noteNumber, setNoteNumber] = useState('')
-  const [noteSupplier, setNoteSupplier] = useState('')
-  const [noteReference, setNoteReference] = useState('')
-  const [notePaymentType, setNotePaymentType] = useState<'cash' | 'credit' | 'none'>('cash')
-  const [noteLines, setNoteLines] = useState<Array<{
-    mode: 'new' | 'existing'
-    existingId: string
-    name: string
-    category: string
-    condition: string
-    quantity: number
-    unit_cost: number
-    sale_price: number
-  }>>([
-    {
-      mode: 'new',
-      existingId: '',
-      name: '',
-      category: 'Laptops',
-      condition: 'Reacondicionado - Grado A',
-      quantity: 1,
-      unit_cost: 0,
-      sale_price: 0
-    }
-  ])
-  const [savingEntryNote, setSavingEntryNote] = useState(false)
-  const [printedEntryNote, setPrintedEntryNote] = useState<{
-    note_number: string
-    date: string
-    supplier: string
-    reference: string
-    payment_type: string
-    registered_by: string
-    lines: Array<{
-      name: string
-      category: string
-      condition: string
-      quantity: number
-      unit_cost: number
-      subtotal: number
-    }>
-    total_units: number
-    total_amount: number
-  } | null>(null)
-
-  // Modal de Edición de Equipo
-  const [editModalOpen, setEditModalOpen] = useState(false)
-  const [editingItem, setEditingItem] = useState<Equipment | null>(null)
-  const [editName, setEditName] = useState('')
-  const [editCategory, setEditCategory] = useState('Laptops')
-  const [editCondition, setEditCondition] = useState('Reacondicionado - Grado A')
-  const [editCost, setEditCost] = useState('')
-  const [editPrice, setEditPrice] = useState('')
-  const [editStock, setEditStock] = useState('0')
-  const [updatingItem, setUpdatingItem] = useState(false)
-
-  // Modal de Upgrade / Mejora de Equipo
-  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
-  const [baseEquipment, setBaseEquipment] = useState<Equipment | null>(null)
-  const [selectedComponentId, setSelectedComponentId] = useState('')
-  const [componentQty, setComponentQty] = useState(1)
-  const [unitsToUpgrade, setUnitsToUpgrade] = useState(1)
-  const [newEquipmentName, setNewEquipmentName] = useState('')
-  const [newSalePrice, setNewSalePrice] = useState('')
-  const [upgrading, setUpgrading] = useState(false)
-
-  // Modal de Eliminación con Detección Automática y Selección Múltiple
-  const [deleteModalOpen, setDeleteModalOpen] = useState(false)
-  const [itemToDelete, setItemToDelete] = useState<Equipment | null>(null)
-  const [returnSelections, setReturnSelections] = useState<{ [id: string]: { selected: boolean; quantity: number } }>({})
-  const [deletingWithRestock, setDeletingWithRestock] = useState(false)
-
-  // Modal de Deshacer Mejora (Undo Upgrade)
-  const [undoModalOpen, setUndoModalOpen] = useState(false)
-  const [itemToUndo, setItemToUndo] = useState<Equipment | null>(null)
-  const [undoUnits, setUndoUnits] = useState(1)
-  const [returnCompId, setReturnCompId] = useState('')
-  const [returnCompQtyPerUnit, setReturnCompQtyPerUnit] = useState(1)
-  const [targetBaseId, setTargetBaseId] = useState('')
-  const [baseItemNameInput, setBaseItemNameInput] = useState('')
-  const [undoing, setUndoing] = useState(false)
+    logoUrl: ''
+  });
 
   useEffect(() => {
-    fetchInventoryAndCapital()
-  }, [])
+    loadInitialData();
+  }, []);
 
-  const isAdmin = userRole === 'admin'
-  const canManageCostAndPrice = isAdmin || userRole === 'technician'
-
-  const getPurchasePaidAmount = (p: PurchaseRecord): number => {
-    if (typeof p.amount_paid === 'number' && !isNaN(p.amount_paid)) {
-      return Number(p.amount_paid)
+  const loadLocalNotes = (): PurchaseNote[] => {
+    try {
+      const raw = localStorage.getItem(LOCAL_PURCHASE_NOTES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
     }
-    const match = p.supplier?.match(/Pagado:\s*([0-9]+(?:\.[0-9]+)?)/i)
-    if (match) return Number(match[1])
-    if (p.payment_status === 'Pendiente' || p.supplier?.toLowerCase().includes('[crédito')) {
-      return 0
+  };
+
+  const saveLocalNotes = (notes: PurchaseNote[]) => {
+    try {
+      localStorage.setItem(LOCAL_PURCHASE_NOTES_KEY, JSON.stringify(notes));
+    } catch {
+      // Ignorar error de almacenamiento
     }
-    return Number(p.total_cost) || 0
-  }
+  };
 
-  const getPurchasePendingDebt = (p: PurchaseRecord): number => {
-    const total = Number(p.total_cost) || 0
-    const paid = getPurchasePaidAmount(p)
-    return Math.max(0, Number((total - paid).toFixed(2)))
-  }
+  const loadInitialData = async () => {
+    setLoading(true);
+    try {
+      const [invRes, settingsRes, purRes] = await Promise.all([
+        supabase.from('inventory').select('*').order('name', { ascending: true }),
+        supabase.from('company_settings').select('*').eq('id', 1).maybeSingle(),
+        supabase.from('purchases').select('*').order('created_at', { ascending: false })
+      ]);
 
-  const cleanSupplierName = (supplierStr?: string): string => {
-    if (!supplierStr) return 'Proveedor General'
-    return supplierStr.replace(/\s*\[Crédito[^\]]*\]/i, '').trim() || 'Proveedor General'
-  }
-
-  const getSalePaidAmount = (sale: any): number => {
-    if (typeof sale.amount_paid === 'number' && !isNaN(sale.amount_paid)) {
-      return Number(sale.amount_paid)
-    }
-    const match = sale.payment_method?.match(/Pagado:\s*([0-9]+(?:\.[0-9]+)?)/i)
-    if (match) return Number(match[1])
-    if (sale.payment_method?.toLowerCase().includes('crédito') || sale.payment_method?.toLowerCase().includes('credito')) {
-      return 0
-    }
-    return Number(sale.total_amount) || 0
-  }
-
-  const fetchInventoryAndCapital = async () => {
-    setLoading(true)
-    const { data: { user } } = await supabase.auth.getUser()
-
-    let detectedRole = ''
-    if (user) {
-      const { data: profileData } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single()
-      if (profileData?.role) {
-        detectedRole = profileData.role
-        setUserRole(profileData.role)
+      if (!invRes.error && Array.isArray(invRes.data)) {
+        setItems(invRes.data);
       }
-    }
 
-    const adminCheck = detectedRole === 'admin'
-
-    const [invRes, settingsRes] = await Promise.all([
-      supabase.from('inventory').select('*').order('created_at', { ascending: false }),
-      supabase.from('company_settings').select('currency, initial_capital, company_name, nit, address, phone, logo_url').eq('id', 1).maybeSingle()
-    ])
-
-    if (!invRes.error && invRes.data) {
-      setItems(invRes.data)
-      const existingCats = Array.from(new Set(invRes.data.map((i: any) => i.category).filter(Boolean)))
-      if (existingCats.length > 0) {
-        setCategories(prev => Array.from(new Set([...prev, ...existingCats])))
+      if (!settingsRes.error && settingsRes.data) {
+        const s: any = settingsRes.data;
+        setCompanyConfig({
+          companyName: s.company_name || 'ReutilizaNet',
+          nit: s.nit || '',
+          address: s.address || 'La Paz - Bolivia',
+          phone: s.phone || '',
+          logoUrl: s.logo_url || ''
+        });
       }
-    }
-    if (settingsRes.data) {
-      if (settingsRes.data.currency) setCurrency(settingsRes.data.currency)
-      setCompanyInfo({
-        company_name: settingsRes.data.company_name || 'REUTILIZANET',
-        nit: settingsRes.data.nit || '',
-        address: settingsRes.data.address || 'La Paz - Bolivia',
-        phone: settingsRes.data.phone || '',
-        logo_url: settingsRes.data.logo_url || ''
-      })
-      if (adminCheck) {
-        setInitialCapital(Number(settingsRes.data.initial_capital) || 0)
-      }
-    }
 
-    if (adminCheck) {
-      const [purchasesRes, salesRes, expensesRes] = await Promise.all([
-        supabase.from('purchases').select('*').order('created_at', { ascending: false }),
-        supabase.from('sales').select('total_amount, amount_paid, payment_method'),
-        supabase.from('expenses').select('amount')
-      ])
-      if (!purchasesRes.error && purchasesRes.data) {
-        setPurchases(purchasesRes.data)
-      }
-      if (!salesRes.error && salesRes.data) {
-        const collected = salesRes.data.reduce((sum, s) => sum + getSalePaidAmount(s), 0)
-        setTotalSalesCollected(collected)
-      }
-      if (!expensesRes.error && expensesRes.data) {
-        const expSum = expensesRes.data.reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
-        setTotalExpenses(expSum)
-      }
-    }
+      const localNotes = loadLocalNotes();
+      if (!purRes.error && Array.isArray(purRes.data) && purRes.data.length > 0) {
+        const groupedMap = new Map<string, PurchaseNote>();
 
-    setLoading(false)
-  }
+        purRes.data.forEach((row: any, idx: number) => {
+          const noteRef = String(row.note_id || row.purchase_note_id || row.id || `row-${idx}`);
+          const qty = Number(row.quantity || 1) || 1;
+          const unitCost = Number(row.unit_cost || 0) || 0;
+          const totalCost = Number(row.total_cost ?? qty * unitCost) || 0;
+          const paid =
+            typeof row.amount_paid === 'number' && !isNaN(row.amount_paid)
+              ? Number(row.amount_paid)
+              : row.payment_status === 'Crédito Pendiente'
+              ? 0
+              : totalCost;
+          const pending = Math.max(0, Number((totalCost - paid).toFixed(2)));
 
-  const handleAddCategory = () => {
-    const newCat = prompt('Ingrese el nombre de la nueva categoría:')
-    if (newCat && newCat.trim()) {
-      const formatted = newCat.trim()
-      if (!categories.includes(formatted)) {
-        setCategories([...categories, formatted])
-        setCategory(formatted)
+          const lineItem: PurchaseNoteItem = {
+            name: row.item_name || row.product_name || 'Producto',
+            category: row.category || 'General',
+            condition: row.condition || 'Medio uso',
+            quantity: qty,
+            unitCost,
+            salePrice: Number(row.sale_price ?? row.price ?? 0) || 0,
+            subtotal: totalCost,
+            serialNumber: row.serial_number || ''
+          };
+
+          const existing = groupedMap.get(noteRef);
+          if (!existing) {
+            groupedMap.set(noteRef, {
+              id: noteRef,
+              createdAt: row.created_at || new Date().toISOString(),
+              supplier: row.supplier || 'Proveedor General',
+              paymentStatus: pending > 0.009 ? 'Crédito Pendiente' : 'Pagado',
+              amountPaid: paid,
+              totalCost,
+              pendingBalance: pending,
+              notes: row.notes || '',
+              items: [lineItem]
+            });
+          } else {
+            existing.items.push(lineItem);
+            existing.totalCost = Number((existing.totalCost + totalCost).toFixed(2));
+            existing.amountPaid = Number((existing.amountPaid + paid).toFixed(2));
+            existing.pendingBalance = Math.max(
+              0,
+              Number((existing.totalCost - existing.amountPaid).toFixed(2))
+            );
+            if (existing.pendingBalance > 0.009) {
+              existing.paymentStatus = 'Crédito Pendiente';
+            }
+          }
+        });
+
+        const merged = Array.from(groupedMap.values());
+        localNotes.forEach(ln => {
+          if (!merged.some(m => m.id === ln.id)) {
+            merged.unshift(ln);
+          }
+        });
+        setPurchaseNotes(merged);
       } else {
-        alert('Esa categoría ya existe.')
+        setPurchaseNotes(localNotes);
       }
+    } finally {
+      setLoading(false);
     }
-  }
+  };
 
-  const handleSelectExistingForRestock = (itemId: string) => {
-    setExistingItemId(itemId)
-    const found = items.find(i => i.id === itemId)
+  const handleSelectExistingProduct = (productId: string) => {
+    setSelectedExistingId(productId);
+    if (!productId) {
+      setLineName('');
+      setLineCost('');
+      setLinePrice('');
+      return;
+    }
+    const found = items.find(i => String(i.id) === String(productId));
     if (found) {
-      setName(found.name)
-      setCategory(found.category)
-      setCondition(found.condition)
-      setCost(found.cost.toString())
-      setPrice(found.price.toString())
+      setLineName(found.name);
+      setLineCategory(found.category || 'Laptops');
+      setLineCondition(found.condition || 'Medio uso');
+      setLineCost(String(found.cost ?? ''));
+      setLinePrice(String(found.price ?? ''));
     }
-  }
+  };
 
-  const handleRegisterPurchase = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const qtyNum = Math.max(1, Number(stock) || 1)
-    const unitCostNum = canManageCostAndPrice ? (Number(cost) || 0) : 0
-    const unitPriceNum = canManageCostAndPrice ? (Number(price) || 0) : 0
-    const totalPurchaseCost = Number((unitCostNum * qtyNum).toFixed(2))
+  const handleAddLineToNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = lineName.trim();
+    const qty = Math.max(1, Number(lineQty) || 0);
+    const cost = Number(lineCost) || 0;
+    const price = Number(linePrice) || 0;
 
-    if (purchaseMode === 'new' && !name.trim()) return
-    if (purchaseMode === 'existing' && !existingItemId) {
-      alert('Selecciona un equipo o periférico existente para reabastecer.')
-      return
+    if (!cleanName) {
+      alert('Escribe o selecciona el nombre del producto.');
+      return;
     }
-
-    const isCreditPurchase = isAdmin && purchasePaymentType === 'credit'
-    const depositNum = isCreditPurchase
-      ? Math.max(0, Number(initialSupplierDeposit) || 0)
-      : purchasePaymentType === 'cash'
-      ? totalPurchaseCost
-      : 0
-
-    if (isCreditPurchase && depositNum > totalPurchaseCost) {
-      alert(`El adelanto (${depositNum.toFixed(2)}) no puede ser mayor al total de la compra (${totalPurchaseCost.toFixed(2)}).`)
-      return
+    if (qty <= 0) {
+      alert('La cantidad debe ser mayor a 0.');
+      return;
+    }
+    if (cost < 0) {
+      alert('El costo unitario no puede ser negativo.');
+      return;
     }
 
-    setSaving(true)
-    const { data: { user } } = await supabase.auth.getUser()
+    const existsInCatalog = items.some(
+      i => i.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+
+    const newLine: PurchaseDraftLine = {
+      tempId: `line-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      itemName: cleanName,
+      category: lineCategory,
+      condition: lineCondition,
+      quantity: qty,
+      unitCost: cost,
+      salePrice: price,
+      serialNumber: lineSerial.trim(),
+      isNewProduct: !existsInCatalog
+    };
+
+    setDraftLines(prev => [...prev, newLine]);
+    setSelectedExistingId('');
+    setLineName('');
+    setLineQty('1');
+    setLineCost('');
+    setLinePrice('');
+    setLineSerial('');
+  };
+
+  const handleRemoveDraftLine = (tempId: string) => {
+    setDraftLines(prev => prev.filter(l => l.tempId !== tempId));
+  };
+
+  const draftTotal = draftLines.reduce(
+    (sum, l) => sum + Number(l.quantity) * Number(l.unitCost),
+    0
+  );
+
+  const computedPaidAmount = (() => {
+    if (paymentStatus === 'Crédito Pendiente') {
+      const parsed = Number(amountPaidInput);
+      return isNaN(parsed) ? 0 : Math.min(draftTotal, Math.max(0, parsed));
+    }
+    return draftTotal;
+  })();
+
+  const computedPendingAmount = Math.max(
+    0,
+    Number((draftTotal - computedPaidAmount).toFixed(2))
+  );
+
+  const handleSavePurchaseNote = async () => {
+    if (draftLines.length === 0) {
+      alert('Agrega al menos un producto a la nota de compra.');
+      return;
+    }
+
+    setSavingNote(true);
+    setStatusBanner('');
+    const noteId = `NC-${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const cleanSupplier = supplier.trim() || 'Proveedor General';
+    const createdProductNames: string[] = [];
 
     try {
-      let recordedItemName = name.trim()
-      let recordedCategory = category
-
-      if (purchaseMode === 'new') {
-        const { error: invErr } = await supabase.from('inventory').insert([
-          {
-            name: recordedItemName,
-            category: recordedCategory,
-            condition,
-            cost: unitCostNum,
-            price: unitPriceNum,
-            stock: qtyNum,
-            created_by: user?.id
-          }
-        ])
-        if (invErr) throw invErr
-      } else {
-        const existingItem = items.find(i => i.id === existingItemId)
-        if (!existingItem) throw new Error('Producto no encontrado.')
-        recordedItemName = existingItem.name
-        recordedCategory = existingItem.category
-
-        const prevTotalVal = existingItem.stock * Number(existingItem.cost)
-        const newTotalStock = existingItem.stock + qtyNum
-        const weightedCost = canManageCostAndPrice && newTotalStock > 0
-          ? Number(((prevTotalVal + totalPurchaseCost) / newTotalStock).toFixed(2))
-          : Number(existingItem.cost)
-
-        const { error: updErr } = await supabase
-          .from('inventory')
-          .update({
-            stock: newTotalStock,
-            cost: weightedCost,
-            price: canManageCostAndPrice && unitPriceNum > 0 ? unitPriceNum : existingItem.price
-          })
-          .eq('id', existingItem.id)
-
-        if (updErr) throw updErr
-      }
-
-      // Si es Admin con modalidad de pago distinta de 'none', o si es Técnico y especificó un proveedor/costo
-      const shouldRecordPurchase =
-        (isAdmin && purchasePaymentType !== 'none' && totalPurchaseCost > 0) ||
-        (!isAdmin && canManageCostAndPrice && (supplier.trim() !== '' || totalPurchaseCost > 0))
-
-      if (shouldRecordPurchase) {
-        const pendingDebt = isAdmin ? Number((totalPurchaseCost - depositNum).toFixed(2)) : 0
-        const paidToRecord = isAdmin ? depositNum : 0
-        const baseSupplier = supplier.trim() || 'Proveedor General'
-        const encodedSupplier = isCreditPurchase
-          ? `${baseSupplier} [Crédito - Pagado: ${depositNum.toFixed(2)} | Saldo: ${pendingDebt.toFixed(2)}]`
-          : !isAdmin
-          ? `${baseSupplier} [Ingreso Taller]`
-          : baseSupplier
-
-        const extendedPayload = {
-          item_name: recordedItemName,
-          category: recordedCategory,
-          supplier: encodedSupplier,
-          quantity: qtyNum,
-          unit_cost: unitCostNum,
-          total_cost: totalPurchaseCost,
-          amount_paid: paidToRecord,
-          payment_status: pendingDebt > 0.009 ? 'Pendiente' : 'Pagado',
-          created_by: user?.id
-        }
-
-        const firstTry = await supabase.from('purchases').insert([extendedPayload])
-        if (
-          firstTry.error &&
-          (firstTry.error.message.includes('amount_paid') ||
-            firstTry.error.message.includes('payment_status') ||
-            firstTry.error.message.includes('column'))
-        ) {
-          const { amount_paid, payment_status, ...fallbackPayload } = extendedPayload
-          const secondTry = await supabase.from('purchases').insert([fallbackPayload])
-          if (secondTry.error) throw secondTry.error
-        } else if (firstTry.error) {
-          throw firstTry.error
-        }
-      }
-
-      setName('')
-      setExistingItemId('')
-      setSupplier('')
-      setCost('')
-      setPrice('')
-      setStock('1')
-      setInitialSupplierDeposit('')
-      setPurchasePaymentType('cash')
-      await fetchInventoryAndCapital()
-    } catch (err: any) {
-      alert('Error al registrar ingreso: ' + err.message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const openPaySupplierModal = (purchase: PurchaseRecord) => {
-    const debt = getPurchasePendingDebt(purchase)
-    setTargetCreditPurchase(purchase)
-    setSupplierInstallmentAmount(debt.toFixed(2))
-    setPaySupplierModalOpen(true)
-  }
-
-  const handleConfirmSupplierPayment = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!targetCreditPurchase) return
-
-    const total = Number(targetCreditPurchase.total_cost)
-    const currentPaid = getPurchasePaidAmount(targetCreditPurchase)
-    const currentDebt = getPurchasePendingDebt(targetCreditPurchase)
-    const payNow = Number(supplierInstallmentAmount)
-
-    if (isNaN(payNow) || payNow <= 0) {
-      alert('Ingresa un monto válido mayor a 0.')
-      return
-    }
-    if (payNow > currentDebt + 0.01) {
-      alert(`El abono (${payNow.toFixed(2)}) no puede superar el saldo pendiente (${currentDebt.toFixed(2)}).`)
-      return
-    }
-
-    setSavingSupplierPayment(true)
-    const newPaid = Number(Math.min(total, currentPaid + payNow).toFixed(2))
-    const newDebt = Number(Math.max(0, total - newPaid).toFixed(2))
-    const isSettled = newDebt <= 0.009
-    const pureSupplier = cleanSupplierName(targetCreditPurchase.supplier)
-
-    const updatedSupplierText = isSettled
-      ? `${pureSupplier} [Crédito Cancelado - Pagado: ${newPaid.toFixed(2)}]`
-      : `${pureSupplier} [Crédito - Pagado: ${newPaid.toFixed(2)} | Saldo: ${newDebt.toFixed(2)}]`
-
-    const extUpd = await supabase
-      .from('purchases')
-      .update({
-        supplier: updatedSupplierText,
-        amount_paid: newPaid,
-        payment_status: isSettled ? 'Pagado' : 'Pendiente'
-      })
-      .eq('id', targetCreditPurchase.id)
-
-    if (
-      extUpd.error &&
-      (extUpd.error.message.includes('amount_paid') ||
-        extUpd.error.message.includes('payment_status') ||
-        extUpd.error.message.includes('column'))
-    ) {
-      const fallbackUpd = await supabase
-        .from('purchases')
-        .update({ supplier: updatedSupplierText })
-        .eq('id', targetCreditPurchase.id)
-
-      if (fallbackUpd.error) {
-        alert('Error al registrar pago a proveedor: ' + fallbackUpd.error.message)
-        setSavingSupplierPayment(false)
-        return
-      }
-    } else if (extUpd.error) {
-      alert('Error al registrar pago a proveedor: ' + extUpd.error.message)
-      setSavingSupplierPayment(false)
-      return
-    }
-
-    setPaySupplierModalOpen(false)
-    setTargetCreditPurchase(null)
-    setSupplierInstallmentAmount('')
-    await fetchInventoryAndCapital()
-    setSavingSupplierPayment(false)
-  }
-
-  const handleUpdateStock = async (id: string, currentStock: number, delta: number) => {
-    const newStock = Math.max(0, currentStock + delta)
-    const { error } = await supabase
-      .from('inventory')
-      .update({ stock: newStock })
-      .eq('id', id)
-
-    if (!error) {
-      setItems(items.map(item => item.id === id ? { ...item, stock: newStock } : item))
-    }
-  }
-
-  const openEditModal = (item: Equipment) => {
-    setEditingItem(item)
-    setEditName(item.name)
-    setEditCategory(item.category)
-    setEditCondition(item.condition)
-    setEditCost(item.cost.toString())
-    setEditPrice(item.price.toString())
-    setEditStock(item.stock.toString())
-    setEditModalOpen(true)
-  }
-
-  const handleSaveEdit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!editingItem || !editName.trim()) return
-
-    setUpdatingItem(true)
-    const updatedFields: Partial<Equipment> = {
-      name: editName.trim(),
-      category: editCategory,
-      condition: editCondition,
-      stock: Math.max(0, Number(editStock) || 0)
-    }
-
-    if (canManageCostAndPrice) {
-      updatedFields.cost = Number(editCost) || 0
-      updatedFields.price = Number(editPrice) || 0
-    }
-
-    const { error } = await supabase
-      .from('inventory')
-      .update(updatedFields)
-      .eq('id', editingItem.id)
-
-    if (!error) {
-      setItems(items.map(item => item.id === editingItem.id ? { ...item, ...updatedFields } : item))
-      setEditModalOpen(false)
-      setEditingItem(null)
-    } else {
-      alert('Error al actualizar equipo: ' + error.message)
-    }
-    setUpdatingItem(false)
-  }
-
-  const openDeleteModal = (item: Equipment) => {
-    setItemToDelete(item)
-    const initialSelections: { [id: string]: { selected: boolean; quantity: number } } = {}
-    
-    const upperName = item.name.toUpperCase()
-    items.forEach(i => {
-      if (i.id !== item.id) {
-        const compNameUpper = i.name.toUpperCase()
-        const isMentioned = upperName.includes(compNameUpper) || (upperName.includes('+') && upperName.split(' ').some(word => word.length > 3 && upperName.split('+')[1]?.includes(word)))
-        if (isMentioned) {
-          initialSelections[i.id] = { selected: true, quantity: item.stock }
-        } else {
-          initialSelections[i.id] = { selected: false, quantity: 1 }
-        }
-      }
-    })
-    setReturnSelections(initialSelections)
-    setDeleteModalOpen(true)
-  }
-
-  const handleConfirmDelete = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!itemToDelete) return
-
-    setDeletingWithRestock(true)
-    try {
-      for (const [compId, sel] of Object.entries(returnSelections)) {
-        if (sel.selected && sel.quantity > 0) {
-          const compItem = items.find(i => i.id === compId)
-          if (compItem) {
-            const newStock = compItem.stock + Number(sel.quantity)
-            const { error: restockErr } = await supabase
-              .from('inventory')
-              .update({ stock: newStock })
-              .eq('id', compItem.id)
-
-            if (restockErr) throw restockErr
-          }
-        }
-      }
-
-      const { error: delErr } = await supabase
-        .from('inventory')
-        .delete()
-        .eq('id', itemToDelete.id)
-
-      if (delErr) throw delErr
-
-      setItems(items.filter(i => i.id !== itemToDelete.id))
-      setDeleteModalOpen(false)
-      setItemToDelete(null)
-    } catch (err: any) {
-      alert('Error al eliminar equipo y reingresar componentes: ' + err.message)
-    } finally {
-      setDeletingWithRestock(false)
-    }
-  }
-
-  const openUpgradeModal = (equipment: Equipment) => {
-    setBaseEquipment(equipment)
-    setSelectedComponentId('')
-    setComponentQty(1)
-    setUnitsToUpgrade(1)
-    setNewEquipmentName(equipment.name)
-    setNewSalePrice(equipment.price.toString())
-    setUpgradeModalOpen(true)
-  }
-
-  const handleSelectComponent = (compId: string) => {
-    setSelectedComponentId(compId)
-    if (!baseEquipment) return
-    const comp = items.find(i => i.id === compId)
-    if (comp) {
-      setNewEquipmentName(`${baseEquipment.name} + ${componentQty > 1 ? componentQty + 'x ' : ''}${comp.name}`)
-      const suggestedSale = Number(baseEquipment.price) + (Number(comp.price) * componentQty)
-      setNewSalePrice(suggestedSale.toFixed(2))
-    } else {
-      setNewEquipmentName(baseEquipment.name)
-      setNewSalePrice(baseEquipment.price.toString())
-    }
-  }
-
-  const handleComponentQtyChange = (qty: number) => {
-    const validQty = Math.max(1, qty)
-    setComponentQty(validQty)
-    if (!baseEquipment || !selectedComponentId) return
-    const comp = items.find(i => i.id === selectedComponentId)
-    if (comp) {
-      setNewEquipmentName(`${baseEquipment.name} + ${validQty > 1 ? validQty + 'x ' : ''}${comp.name}`)
-      const suggestedSale = Number(baseEquipment.price) + (Number(comp.price) * validQty)
-      setNewSalePrice(suggestedSale.toFixed(2))
-    }
-  }
-
-  const handleApplyUpgrade = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!baseEquipment || !selectedComponentId) return
-
-    const component = items.find(i => i.id === selectedComponentId)
-    if (!component) return
-
-    const upgradeCount = Math.max(1, Math.min(baseEquipment.stock, Number(unitsToUpgrade) || 1))
-    const totalComponentsNeeded = componentQty * upgradeCount
-
-    if (baseEquipment.stock < upgradeCount) {
-      alert('No hay stock suficiente del equipo base para realizar la mejora.')
-      return
-    }
-
-    if (component.stock < totalComponentsNeeded) {
-      alert(`Stock insuficiente del componente. Se requieren ${totalComponentsNeeded} unidades pero solo hay ${component.stock} disponibles.`)
-      return
-    }
-
-    setUpgrading(true)
-    const { data: { user } } = await supabase.auth.getUser()
-
-    const addedCostPerUnit = Number(component.cost) * componentQty
-    const finalCost = Number(baseEquipment.cost) + addedCostPerUnit
-    const finalPrice = canManageCostAndPrice
-      ? (Number(newSalePrice) || Number(baseEquipment.price))
-      : (Number(baseEquipment.price) + (Number(component.price) * componentQty))
-
-    try {
-      const { error: compError } = await supabase
-        .from('inventory')
-        .update({ stock: component.stock - totalComponentsNeeded })
-        .eq('id', component.id)
-
-      if (compError) throw compError
-
-      if (upgradeCount === baseEquipment.stock) {
-        const { error: updateBaseError } = await supabase
-          .from('inventory')
-          .update({
-            name: newEquipmentName.trim() || baseEquipment.name,
-            cost: finalCost,
-            price: finalPrice,
-            condition: 'Reacondicionado - Grado A'
-          })
-          .eq('id', baseEquipment.id)
-
-        if (updateBaseError) throw updateBaseError
-      } else {
-        const { error: decBaseError } = await supabase
-          .from('inventory')
-          .update({ stock: baseEquipment.stock - upgradeCount })
-          .eq('id', baseEquipment.id)
-
-        if (decBaseError) throw decBaseError
-
-        const { error: insertUpgradedError } = await supabase
-          .from('inventory')
-          .insert([
-            {
-              name: newEquipmentName.trim() || baseEquipment.name,
-              category: baseEquipment.category,
-              condition: 'Reacondicionado - Grado A',
-              cost: finalCost,
-              price: finalPrice,
-              stock: upgradeCount,
-              created_by: user?.id
-            }
-          ])
-
-        if (insertUpgradedError) throw insertUpgradedError
-      }
-
-      setUpgradeModalOpen(false)
-      setBaseEquipment(null)
-      await fetchInventoryAndCapital()
-    } catch (err: any) {
-      alert('Error al procesar la mejora del equipo: ' + err.message)
-    } finally {
-      setUpgrading(false)
-    }
-  }
-
-  const openUndoModal = (item: Equipment) => {
-    setItemToUndo(item)
-    setUndoUnits(1)
-    setReturnCompId('')
-    setReturnCompQtyPerUnit(1)
-    setTargetBaseId('')
-    const baseGuess = item.name.split('+')[0].trim()
-    setBaseItemNameInput(baseGuess)
-    setUndoModalOpen(true)
-  }
-
-  const handleConfirmUndoUpgrade = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!itemToUndo) return
-
-    const unitsCount = Math.max(1, Math.min(itemToUndo.stock, Number(undoUnits) || 1))
-    setUndoing(true)
-
-    try {
-      const { data: { user } } = await supabase.auth.getUser()
-
-      if (returnCompId) {
-        const compItem = items.find(i => i.id === returnCompId)
-        if (compItem) {
-          const totalCompReturn = Number(returnCompQtyPerUnit || 1) * unitsCount
-          const newCompStock = compItem.stock + totalCompReturn
-          const { error: compUpdErr } = await supabase
-            .from('inventory')
-            .update({ stock: newCompStock })
-            .eq('id', compItem.id)
-          if (compUpdErr) throw compUpdErr
-        }
-      }
-
-      const newUpgradedStock = itemToUndo.stock - unitsCount
-      if (newUpgradedStock > 0) {
-        const { error: updErr } = await supabase
-          .from('inventory')
-          .update({ stock: newUpgradedStock })
-          .eq('id', itemToUndo.id)
-        if (updErr) throw updErr
-      } else {
-        const { error: delErr } = await supabase
-          .from('inventory')
-          .delete()
-          .eq('id', itemToUndo.id)
-        if (delErr) throw delErr
-      }
-
-      if (targetBaseId) {
-        const baseIt = items.find(i => i.id === targetBaseId)
-        if (baseIt) {
-          const newBaseStock = baseIt.stock + unitsCount
-          const { error: baseUpdErr } = await supabase
-            .from('inventory')
-            .update({ stock: newBaseStock })
-            .eq('id', baseIt.id)
-          if (baseUpdErr) throw baseUpdErr
-        }
-      } else {
-        const baseName = baseItemNameInput.trim() || itemToUndo.name.split('+')[0].trim() || 'Equipo Base'
-        const estimatedBaseCost = Math.max(0, Number(itemToUndo.cost) * 0.8)
-        const estimatedBasePrice = Math.max(0, Number(itemToUndo.price) * 0.8)
-
-        const { error: insBaseErr } = await supabase
-          .from('inventory')
-          .insert([
-            {
-              name: baseName,
-              category: itemToUndo.category,
-              condition: itemToUndo.condition,
-              cost: estimatedBaseCost,
-              price: estimatedBasePrice,
-              stock: unitsCount,
-              created_by: user?.id
-            }
-          ])
-        if (insBaseErr) throw insBaseErr
-      }
-
-      setUndoModalOpen(false)
-      setItemToUndo(null)
-      await fetchInventoryAndCapital()
-    } catch (err: any) {
-      alert('Error al deshacer mejora: ' + err.message)
-    } finally {
-      setUndoing(false)
-    }
-  }
-
-  const openEntryNoteModal = () => {
-    const now = new Date()
-    const autoNum = `NI-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`
-    setNoteNumber(autoNum)
-    setNoteSupplier('')
-    setNoteReference('')
-    setNotePaymentType(isAdmin ? 'cash' : 'none')
-    setNoteLines([
-      {
-        mode: 'new',
-        existingId: '',
-        name: '',
-        category: categories[0] || 'Laptops',
-        condition: 'Reacondicionado - Grado A',
-        quantity: 1,
-        unit_cost: 0,
-        sale_price: 0
-      }
-    ])
-    setEntryNoteModalOpen(true)
-  }
-
-  const handleAddNoteLine = () => {
-    setNoteLines(prev => [
-      ...prev,
-      {
-        mode: 'new',
-        existingId: '',
-        name: '',
-        category: categories[0] || 'Laptops',
-        condition: 'Reacondicionado - Grado A',
-        quantity: 1,
-        unit_cost: 0,
-        sale_price: 0
-      }
-    ])
-  }
-
-  const handleRemoveNoteLine = (idx: number) => {
-    if (noteLines.length <= 1) return
-    setNoteLines(prev => prev.filter((_, i) => i !== idx))
-  }
-
-  const handleUpdateNoteLine = (idx: number, field: string, value: any) => {
-    setNoteLines(prev =>
-      prev.map((line, i) => {
-        if (i !== idx) return line
-        if (field === 'mode') {
-          return {
-            ...line,
-            mode: value,
-            existingId: '',
-            name: '',
-            unit_cost: 0,
-            sale_price: 0
-          }
-        }
-        if (field === 'existingId') {
-          const found = items.find(it => it.id === value)
-          if (found) {
-            return {
-              ...line,
-              existingId: value,
-              name: found.name,
-              category: found.category,
-              condition: found.condition,
-              unit_cost: Number(found.cost) || 0,
-              sale_price: Number(found.price) || 0
-            }
-          }
-        }
-        return { ...line, [field]: value }
-      })
-    )
-  }
-
-  const handleConfirmEntryNote = async (e: React.FormEvent) => {
-    e.preventDefault()
-
-    const validLines = noteLines.filter(l =>
-      l.mode === 'existing' ? l.existingId !== '' : l.name.trim() !== ''
-    )
-
-    if (validLines.length === 0) {
-      alert('Agrega al menos un equipo o componente válido en la Nota de Ingreso.')
-      return
-    }
-
-    if (isAdmin && notePaymentType === 'credit' && !noteSupplier.trim()) {
-      alert('Para registrar una Nota de Ingreso a crédito debes especificar el Proveedor / Acreedor.')
-      return
-    }
-
-    setSavingEntryNote(true)
-    const { data: { user } } = await supabase.auth.getUser()
-
-    try {
-      const cleanNoteNum = noteNumber.trim() || `NI-${Date.now().toString().slice(-6)}`
-      const summaryLines: Array<{
-        name: string
-        category: string
-        condition: string
-        quantity: number
-        unit_cost: number
-        subtotal: number
-      }> = []
-
-      for (const line of validLines) {
-        const qtyNum = Math.max(1, Number(line.quantity) || 1)
-        const unitCostNum = canManageCostAndPrice ? Math.max(0, Number(line.unit_cost) || 0) : 0
-        const unitPriceNum = canManageCostAndPrice ? Math.max(0, Number(line.sale_price) || 0) : 0
-        const lineTotalCost = Number((unitCostNum * qtyNum).toFixed(2))
-
-        let finalItemName = line.name.trim()
-        let finalCategory = line.category
-        let finalCondition = line.condition
-
-        if (line.mode === 'new') {
-          const { error: insErr } = await supabase.from('inventory').insert([
-            {
-              name: finalItemName,
-              category: finalCategory,
-              condition: finalCondition,
-              cost: unitCostNum,
-              price: unitPriceNum,
-              stock: qtyNum,
-              created_by: user?.id
-            }
-          ])
-          if (insErr) throw insErr
-        } else {
-          const existingItem = items.find(it => it.id === line.existingId)
-          if (!existingItem) throw new Error('Uno de los ítems seleccionados ya no existe.')
-          finalItemName = existingItem.name
-          finalCategory = existingItem.category
-          finalCondition = existingItem.condition
-
-          const prevVal = existingItem.stock * Number(existingItem.cost || 0)
-          const newStock = existingItem.stock + qtyNum
-          const weightedCost =
-            canManageCostAndPrice && newStock > 0 && unitCostNum > 0
-              ? Number(((prevVal + lineTotalCost) / newStock).toFixed(2))
-              : Number(existingItem.cost || 0)
-
-          const { error: updErr } = await supabase
+      const updatedItemsList = [...items];
+
+      for (const line of draftLines) {
+        const matchIndex = updatedItemsList.findIndex(
+          i => i.name.trim().toLowerCase() === line.itemName.trim().toLowerCase()
+        );
+
+        if (matchIndex >= 0) {
+          const existingProd = updatedItemsList[matchIndex];
+          const nextStock = Number(existingProd.stock || 0) + Number(line.quantity);
+          const nextCost = line.unitCost > 0 ? line.unitCost : Number(existingProd.cost || 0);
+          const nextPrice = line.salePrice > 0 ? line.salePrice : Number(existingProd.price || 0);
+
+          const { data: updData, error: updErr } = await supabase
             .from('inventory')
             .update({
-              stock: newStock,
-              cost: weightedCost,
-              price: canManageCostAndPrice && unitPriceNum > 0 ? unitPriceNum : existingItem.price
+              stock: nextStock,
+              cost: nextCost,
+              price: nextPrice,
+              category: line.category || existingProd.category,
+              condition: line.condition || existingProd.condition
             })
-            .eq('id', existingItem.id)
-          if (updErr) throw updErr
-        }
+            .eq('id', existingProd.id)
+            .select()
+            .maybeSingle();
 
-        // Registrar en historial de compras / movimientos de entrada con el número de Nota de Ingreso
-        const shouldRecordPurchase =
-          (isAdmin && notePaymentType !== 'none' && lineTotalCost > 0) ||
-          (!isAdmin && canManageCostAndPrice && (noteSupplier.trim() !== '' || lineTotalCost > 0))
+          updatedItemsList[matchIndex] = updData
+            ? { ...existingProd, ...updData, stock: nextStock }
+            : { ...existingProd, stock: nextStock, cost: nextCost, price: nextPrice };
 
-        if (shouldRecordPurchase) {
-          const isCredit = isAdmin && notePaymentType === 'credit'
-          const baseSupplier = noteSupplier.trim() || 'Proveedor General'
-          const refTag = noteReference.trim() ? ` | Ref: ${noteReference.trim()}` : ''
-          const encodedSupplier = isCredit
-            ? `${baseSupplier} [${cleanNoteNum}${refTag}] [Crédito - Pagado: 0.00 | Saldo: ${lineTotalCost.toFixed(2)}]`
-            : `${baseSupplier} [${cleanNoteNum}${refTag}]`
-
-          const payload = {
-            item_name: finalItemName,
-            category: finalCategory,
-            supplier: encodedSupplier,
-            quantity: qtyNum,
-            unit_cost: unitCostNum,
-            total_cost: lineTotalCost,
-            amount_paid: isCredit ? 0 : isAdmin ? lineTotalCost : 0,
-            payment_status: isCredit ? 'Pendiente' : 'Pagado',
-            created_by: user?.id
+          if (updErr) {
+            console.warn('Error actualizando inventario:', updErr.message);
+          }
+        } else {
+          // Crear producto nuevo en inventario si no existía
+          const insertPayload: any = {
+            name: line.itemName,
+            category: line.category,
+            condition: line.condition,
+            cost: line.unitCost,
+            price: line.salePrice > 0 ? line.salePrice : Number((line.unitCost * 1.25).toFixed(2)),
+            stock: line.quantity
+          };
+          if (line.serialNumber) {
+            insertPayload.serial_number = line.serialNumber;
           }
 
-          const firstTry = await supabase.from('purchases').insert([payload])
-          if (
-            firstTry.error &&
-            (firstTry.error.message.includes('amount_paid') ||
-              firstTry.error.message.includes('payment_status') ||
-              firstTry.error.message.includes('column'))
-          ) {
-            const { amount_paid, payment_status, ...fallbackPayload } = payload
-            const secondTry = await supabase.from('purchases').insert([fallbackPayload])
-            if (secondTry.error) throw secondTry.error
-          } else if (firstTry.error) {
-            throw firstTry.error
+          const { data: insData, error: insErr } = await supabase
+            .from('inventory')
+            .insert([insertPayload])
+            .select()
+            .maybeSingle();
+
+          createdProductNames.push(line.itemName);
+          updatedItemsList.push(
+            insData || {
+              id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              ...insertPayload,
+              created_at: nowIso
+            }
+          );
+
+          if (insErr) {
+            console.warn('Error creando producto nuevo en inventario:', insErr.message);
           }
         }
 
-        summaryLines.push({
-          name: finalItemName,
-          category: finalCategory,
-          condition: finalCondition,
-          quantity: qtyNum,
-          unit_cost: unitCostNum,
-          subtotal: lineTotalCost
-        })
+        // Registrar línea en tabla purchases si existe
+        const lineSubtotal = Number((line.quantity * line.unitCost).toFixed(2));
+        const linePaidShare =
+          draftTotal > 0
+            ? Number(((lineSubtotal / draftTotal) * computedPaidAmount).toFixed(2))
+            : lineSubtotal;
+
+        await supabase.from('purchases').insert([
+          {
+            item_name: line.itemName,
+            category: line.category,
+            condition: line.condition,
+            supplier: cleanSupplier,
+            quantity: line.quantity,
+            unit_cost: line.unitCost,
+            price: line.salePrice,
+            total_cost: lineSubtotal,
+            amount_paid: linePaidShare,
+            payment_status: paymentStatus,
+            serial_number: line.serialNumber || null,
+            notes: noteObservations.trim() || null,
+            created_at: nowIso
+          }
+        ]);
       }
 
-      const totalUnits = summaryLines.reduce((s, l) => s + l.quantity, 0)
-      const totalAmount = Number(summaryLines.reduce((s, l) => s + l.subtotal, 0).toFixed(2))
+      setItems(updatedItemsList);
 
-      setPrintedEntryNote({
-        note_number: cleanNoteNum,
-        date: new Date().toLocaleString(),
-        supplier: noteSupplier.trim() || 'Ingreso Interno / Proveedor General',
-        reference: noteReference.trim(),
-        payment_type:
-          notePaymentType === 'cash'
-            ? 'Contado (Descontado de Capital)'
-            : notePaymentType === 'credit'
-            ? 'A Crédito (Cuenta por Pagar)'
-            : 'Ingreso Directo a Almacén (Sin movimiento de caja)',
-        registered_by: user?.email || 'Operador Autorizado',
-        lines: summaryLines,
-        total_units: totalUnits,
-        total_amount: totalAmount
-      })
+      const savedNote: PurchaseNote = {
+        id: noteId,
+        createdAt: nowIso,
+        supplier: cleanSupplier,
+        paymentStatus,
+        amountPaid: computedPaidAmount,
+        totalCost: Number(draftTotal.toFixed(2)),
+        pendingBalance: computedPendingAmount,
+        notes: noteObservations.trim(),
+        items: draftLines.map(l => ({
+          name: l.itemName,
+          category: l.category,
+          condition: l.condition,
+          quantity: l.quantity,
+          unitCost: l.unitCost,
+          salePrice: l.salePrice,
+          subtotal: Number((l.quantity * l.unitCost).toFixed(2)),
+          serialNumber: l.serialNumber
+        }))
+      };
 
-      setEntryNoteModalOpen(false)
-      await fetchInventoryAndCapital()
-    } catch (err: any) {
-      alert('Error al procesar la Nota de Ingreso: ' + err.message)
+      const updatedNotes = [savedNote, ...purchaseNotes];
+      setPurchaseNotes(updatedNotes);
+      saveLocalNotes(updatedNotes);
+      setActivePurchaseNote(savedNote);
+
+      const createdMsg =
+        createdProductNames.length > 0
+          ? ` (Productos nuevos creados: ${createdProductNames.join(', ')})`
+          : '';
+      setStatusBanner(
+        `Nota de compra ${noteId} guardada y stock actualizado.${createdMsg}`
+      );
+
+      setDraftLines([]);
+      setSupplier('');
+      setAmountPaidInput('');
+      setNoteObservations('');
     } finally {
-      setSavingEntryNote(false)
+      setSavingNote(false);
     }
-  }
+  };
 
   const handleLogout = async () => {
-    await supabase.auth.signOut()
-    navigate('/login')
-  }
+    await supabase.auth.signOut();
+    navigate('/login');
+  };
 
-  const totalPurchasesPaidFromCapital = purchases.reduce((sum, p) => sum + getPurchasePaidAmount(p), 0)
-  const totalSupplierDebt = purchases.reduce((sum, p) => sum + getPurchasePendingDebt(p), 0)
-  const pendingPurchasesCount = purchases.filter(p => getPurchasePendingDebt(p) > 0.009).length
+  const filteredInventory = items.filter(item => {
+    const matchesSearch =
+      !searchTerm.trim() ||
+      String(item.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      String(item.serial_number || '').toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesCat =
+      selectedCategory === 'Todas' || item.category === selectedCategory;
+    return matchesSearch && matchesCat;
+  });
 
-  const remainingInitialCapital = initialCapital - totalPurchasesPaidFromCapital
-  const availableLiquidFund = initialCapital - totalPurchasesPaidFromCapital + totalSalesCollected - totalExpenses
-  const formTotalPurchase = (Number(cost) || 0) * (Math.max(1, Number(stock) || 1))
+  const filteredNotes = purchaseNotes.filter(n => {
+    if (!noteSearch.trim()) return true;
+    const q = noteSearch.toLowerCase();
+    return (
+      n.id.toLowerCase().includes(q) ||
+      n.supplier.toLowerCase().includes(q) ||
+      n.items.some(i => i.name.toLowerCase().includes(q))
+    );
+  });
 
-  const displayedPurchases = purchaseFilter === 'pending'
-    ? purchases.filter(p => getPurchasePendingDebt(p) > 0.009)
-    : purchases
-
-  const filteredItems = items.filter(item => {
-    const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase())
-    const matchesCategory = filterCategory === 'Todas' || item.category === filterCategory
-    const matchesCondition = filterCondition === 'Todos' || item.condition === filterCondition
-    const matchesStock = !onlyInStock || item.stock > 0
-    return matchesSearch && matchesCategory && matchesCondition && matchesStock
-  })
-
-  const clearFilters = () => {
-    setSearchTerm('')
-    setFilterCategory('Todas')
-    setFilterCondition('Todos')
-    setOnlyInStock(false)
-  }
-
-  const hasActiveFilters =
-    searchTerm.trim() !== '' ||
-    filterCategory !== 'Todas' ||
-    filterCondition !== 'Todos' ||
-    onlyInStock
-
-  const availableComponents = items.filter(
-    i => i.stock > 0 && baseEquipment && i.id !== baseEquipment.id
-  )
-
-  const selectedComponent = items.find(i => i.id === selectedComponentId)
-  const calculatedNewCost = baseEquipment && selectedComponent
-    ? Number(baseEquipment.cost) + (Number(selectedComponent.cost) * componentQty)
-    : baseEquipment ? Number(baseEquipment.cost) : 0
+  const categories = Array.from(
+    new Set(['Laptops', 'PCs de Escritorio', 'Monitores', 'Componentes', 'Periféricos', ...items.map(i => i.category).filter(Boolean)])
+  );
 
   return (
-    <div className="min-h-screen bg-gray-100 p-6">
-      <div className="max-w-7xl mx-auto">
-        <div className="flex flex-wrap justify-between items-center bg-white p-4 rounded-lg shadow mb-6 gap-4">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-800">
-              {isAdmin ? 'Módulo de Compras, Inventario y Taller' : 'Módulo de Taller e Inventario Técnico'}
-            </h1>
-            <p className="text-sm text-gray-500">
-              {isAdmin
-                ? 'Compras al contado o a crédito, control de stock y repotenciación'
-                : 'Control de existencias, proveedores, estado físico, ensamblaje y precios unitarios'}
-            </p>
+    <div className="min-h-screen bg-gray-100 p-4 md:p-6">
+      <div className="max-w-7xl mx-auto space-y-6">
+        {/* Encabezado */}
+        <div className="flex flex-wrap justify-between items-center bg-white p-4 rounded-xl shadow gap-4">
+          <div className="flex items-center gap-3">
+            {companyConfig.logoUrl && (
+              <img
+                src={companyConfig.logoUrl}
+                alt="Logo"
+                className="w-11 h-11 object-contain rounded"
+              />
+            )}
+            <div>
+              <h1 className="text-xl font-bold text-gray-900">
+                Inventario y Notas de Compra — {companyConfig.companyName}
+              </h1>
+              <p className="text-xs text-gray-500">
+                Carga notas completas de compra, crea productos nuevos al instante e imprime o consulta tus notas
+              </p>
+            </div>
           </div>
+
           <div className="flex flex-wrap gap-2">
             <button
-              onClick={openEntryNoteModal}
-              className="bg-emerald-600 text-white px-4 py-2 rounded text-sm font-bold hover:bg-emerald-700 shadow-sm transition flex items-center gap-1.5"
+              type="button"
+              onClick={() => setShowHistoryModal(true)}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg text-sm font-semibold"
             >
-              <span>+ Nota de Ingreso</span>
+              Historial Notas de Compra ({purchaseNotes.length})
             </button>
-            {isAdmin && (
-              <>
-                <button onClick={() => navigate('/')} className="bg-gray-600 text-white px-4 py-2 rounded text-sm hover:bg-gray-700">
-                  Inicio
-                </button>
-                <button onClick={() => navigate('/cashbox')} className="bg-green-600 text-white px-4 py-2 rounded text-sm hover:bg-green-700">
-                  Ir a Caja
-                </button>
-                <button onClick={() => navigate('/reports')} className="bg-purple-600 text-white px-4 py-2 rounded text-sm hover:bg-purple-700">
-                  Reportes
-                </button>
-                <button onClick={() => navigate('/admin/users')} className="bg-blue-600 text-white px-4 py-2 rounded text-sm hover:bg-blue-700">
-                  Usuarios
-                </button>
-                <button onClick={() => navigate('/settings')} className="bg-gray-800 text-white px-4 py-2 rounded text-sm hover:bg-gray-900">
-                  Configuración
-                </button>
-              </>
-            )}
-            <button onClick={handleLogout} className="bg-red-600 text-white px-4 py-2 rounded text-sm hover:bg-red-700">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="bg-slate-600 hover:bg-slate-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
+              Inicio
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/cashbox')}
+              className="bg-green-600 hover:bg-green-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
+              Caja
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/reports')}
+              className="bg-purple-600 hover:bg-purple-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
+              Reportes
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="bg-red-600 hover:bg-red-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
               Cerrar Sesión
             </button>
           </div>
         </div>
 
-        {isAdmin && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
-            <div className="bg-white p-4 rounded-lg shadow border-l-4 border-gray-800">
-              <div className="flex justify-between items-start">
-                <p className="text-xs text-gray-500 uppercase font-semibold">Capital Inicial</p>
-                <button onClick={() => navigate('/settings')} className="text-[11px] text-blue-600 hover:underline">Editar</button>
-              </div>
-              <p className="text-xl font-bold text-gray-900 mt-1">{currency} {initialCapital.toFixed(2)}</p>
-              <p className="text-[11px] text-gray-400 mt-0.5">Fondo base configurado</p>
-            </div>
-
-            <div className="bg-white p-4 rounded-lg shadow border-l-4 border-red-500">
-              <p className="text-xs text-gray-500 uppercase font-semibold">Pagado en Compras</p>
-              <p className="text-xl font-bold text-red-600 mt-1">- {currency} {totalPurchasesPaidFromCapital.toFixed(2)}</p>
-              <p className="text-[11px] text-gray-400 mt-0.5">Ya descontado del capital</p>
-            </div>
-
-            <div className="bg-white p-4 rounded-lg shadow border-l-4 border-orange-500">
-              <p className="text-xs text-gray-500 uppercase font-semibold">Compras a Crédito (Deuda)</p>
-              <p className="text-xl font-bold text-orange-600 mt-1">{currency} {totalSupplierDebt.toFixed(2)}</p>
-              <p className="text-[11px] text-gray-500 mt-0.5">{pendingPurchasesCount} compra(s) sin descontar aún</p>
-            </div>
-
-            <div className="bg-white p-4 rounded-lg shadow border-l-4 border-amber-500">
-              <p className="text-xs text-gray-500 uppercase font-semibold">Saldo Capital Inicial</p>
-              <p className={`text-xl font-bold mt-1 ${remainingInitialCapital >= 0 ? 'text-amber-700' : 'text-red-600'}`}>
-                {currency} {remainingInitialCapital.toFixed(2)}
-              </p>
-              <p className="text-[11px] text-gray-400 mt-0.5">Capital menos compras pagadas</p>
-            </div>
-
-            <div className="bg-white p-4 rounded-lg shadow border-l-4 border-emerald-600">
-              <p className="text-xs text-gray-500 uppercase font-semibold">Fondo Total Disponible</p>
-              <p className={`text-xl font-bold mt-1 ${availableLiquidFund >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
-                {currency} {availableLiquidFund.toFixed(2)}
-              </p>
-              <p className="text-[11px] text-gray-400 mt-0.5">
-                Capital - compras - gastos ({currency} {totalExpenses.toFixed(2)}) + ventas
-              </p>
+        {statusBanner && (
+          <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-4 py-3 rounded-xl flex flex-wrap justify-between items-center gap-2 text-sm font-medium">
+            <span>{statusBanner}</span>
+            <div className="flex items-center gap-3">
+              {purchaseNotes[0] && (
+                <button
+                  type="button"
+                  onClick={() => setActivePurchaseNote(purchaseNotes[0])}
+                  className="underline font-bold text-emerald-950"
+                >
+                  Ver / Imprimir Nota
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setStatusBanner('')}
+                className="text-xs font-bold underline"
+              >
+                Cerrar
+              </button>
             </div>
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="bg-white p-6 rounded-lg shadow h-fit">
-            <h2 className="text-lg font-bold text-gray-800 mb-3">
-              {isAdmin ? 'Registrar Compra / Ingreso' : 'Registrar Ingreso al Taller'}
-            </h2>
-
-            <div className="grid grid-cols-2 gap-1.5 bg-gray-100 p-1 rounded-lg mb-4">
+        {/* Constructor de Nota Completa de Compra */}
+        <div className="bg-white p-6 rounded-xl shadow border border-gray-100 space-y-5">
+          <div className="flex flex-wrap justify-between items-center border-b pb-3 gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-gray-900">
+                Cargar Nota Completa de Compra / Ingreso
+              </h2>
+              <p className="text-xs text-gray-500">
+                Selecciona productos existentes o escribe uno nuevo para crearlo automáticamente al guardar la nota
+              </p>
+            </div>
+            {purchaseNotes.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setPurchaseMode('new')
-                  setExistingItemId('')
-                  setName('')
-                  setCost('')
-                  setPrice('')
-                }}
-                className={`py-1.5 rounded text-xs font-semibold transition ${
-                  purchaseMode === 'new' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'
-                }`}
+                onClick={() => setActivePurchaseNote(purchaseNotes[0])}
+                className="bg-gray-900 hover:bg-black text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
               >
-                + Equipo / Pieza Nueva
+                Imprimir Última Nota de Compra
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPurchaseMode('existing')
-                  setName('')
-                  setCost('')
-                  setPrice('')
-                }}
-                className={`py-1.5 rounded text-xs font-semibold transition ${
-                  purchaseMode === 'existing' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'
-                }`}
-              >
-                Sumar a Existente
-              </button>
-            </div>
-
-            <form onSubmit={handleRegisterPurchase} className="space-y-3.5">
-              {purchaseMode === 'existing' ? (
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">Seleccionar Ítem del Catálogo</label>
-                  <select
-                    value={existingItemId}
-                    onChange={e => handleSelectExistingForRestock(e.target.value)}
-                    required
-                    className="w-full border border-gray-300 p-2 rounded text-sm bg-white"
-                  >
-                    <option value="">-- Elegir equipo o periférico --</option>
-                    {items.map(it => (
-                      <option key={it.id} value={it.id}>
-                        {it.name} (Stock actual: {it.stock})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 mb-1">Descripción del Equipo / Periférico</label>
-                    <input
-                      type="text"
-                      value={name}
-                      onChange={e => setName(e.target.value)}
-                      required
-                      placeholder="Ej: ThinkPad T480 i5 / Mouse Logitech / SSD 512"
-                      className="w-full border border-gray-300 p-2 rounded text-sm"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <div className="flex justify-between items-center mb-1">
-                        <label className="block text-xs font-semibold text-gray-700">Categoría</label>
-                        <button
-                          type="button"
-                          onClick={handleAddCategory}
-                          title="Crear nueva categoría"
-                          className="text-[10px] text-blue-600 hover:text-blue-800 font-bold bg-blue-50 hover:bg-blue-100 px-1.5 py-0.5 rounded transition"
-                        >
-                          + Nueva
-                        </button>
-                      </div>
-                      <select
-                        value={category}
-                        onChange={e => setCategory(e.target.value)}
-                        className="w-full border border-gray-300 p-2 rounded text-xs bg-white"
-                      >
-                        {categories.map(cat => (
-                          <option key={cat} value={cat}>{cat}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">Estado</label>
-                      <select
-                        value={condition}
-                        onChange={e => setCondition(e.target.value)}
-                        className="w-full border border-gray-300 p-2 rounded text-xs bg-white"
-                      >
-                        <option value="Reacondicionado - Grado A">Reacondicionado - Grado A</option>
-                        <option value="Usado - Buen estado">Usado - Buen estado</option>
-                        <option value="En taller / Para reparación">En taller / Para reparación</option>
-                        <option value="Para repuestos">Para repuestos</option>
-                      </select>
-                    </div>
-                  </div>
-                </>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  Proveedor / Acreedor {isAdmin && purchasePaymentType === 'credit' ? <span className="text-red-600">* (Obligatorio)</span> : '(Opcional)'}
-                </label>
-                <input
-                  type="text"
-                  value={supplier}
-                  onChange={e => setSupplier(e.target.value)}
-                  required={isAdmin && purchasePaymentType === 'credit'}
-                  placeholder="Ej: Importadora Tech / Distribuidor"
-                  className="w-full border border-gray-300 p-2 rounded text-sm"
-                />
-              </div>
-
-              <div className={`grid ${canManageCostAndPrice ? 'grid-cols-3' : 'grid-cols-1'} gap-2`}>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">Cantidad</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={stock}
-                    onChange={e => setStock(e.target.value)}
-                    required
-                    className="w-full border border-gray-300 p-2 rounded text-sm"
-                  />
-                </div>
-                {canManageCostAndPrice && (
-                  <>
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">Costo Unit. ({currency})</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={cost}
-                        onChange={e => setCost(e.target.value)}
-                        required
-                        placeholder="0.00"
-                        className="w-full border border-gray-300 p-2 rounded text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">Precio Venta ({currency})</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={price}
-                        onChange={e => setPrice(e.target.value)}
-                        required
-                        placeholder="0.00"
-                        className="w-full border border-gray-300 p-2 rounded text-sm"
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {isAdmin && (
-                <div className="space-y-2.5 bg-gray-50 border border-gray-200 rounded-lg p-3">
-                  <label className="block text-xs font-bold text-gray-800 uppercase">
-                    Modalidad de Pago de la Compra
-                  </label>
-                  <select
-                    value={purchasePaymentType}
-                    onChange={e => setPurchasePaymentType(e.target.value as 'cash' | 'credit' | 'none')}
-                    className="w-full border border-gray-300 p-2 rounded text-xs font-semibold bg-white"
-                  >
-                    <option value="cash">Contado (Descuenta del Capital ahora)</option>
-                    <option value="credit">A Crédito / Fiado (No descuenta capital aún)</option>
-                    <option value="none">Solo ingreso a stock (Sin movimiento de caja)</option>
-                  </select>
-
-                  {purchasePaymentType === 'cash' && (
-                    <div className="flex justify-between text-xs pt-1 border-t border-gray-200">
-                      <span className="text-gray-600">Se descontará del capital:</span>
-                      <span className="font-bold text-red-700">- {currency} {formTotalPurchase.toFixed(2)}</span>
-                    </div>
-                  )}
-
-                  {purchasePaymentType === 'credit' && (
-                    <div className="bg-orange-50 border border-orange-200 rounded p-2.5 space-y-2">
-                      <div>
-                        <label className="block text-[11px] font-bold text-orange-900 mb-1">
-                          Adelanto inicial pagado hoy ({currency}) — Opcional
-                        </label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={initialSupplierDeposit}
-                          onChange={e => setInitialSupplierDeposit(e.target.value)}
-                          placeholder="0.00"
-                          className="w-full border border-orange-300 p-1.5 rounded text-xs bg-white font-semibold"
-                        />
-                      </div>
-                      <div className="flex justify-between text-[11px] pt-1 border-t border-orange-200">
-                        <span className="text-orange-900">Deuda pendiente con proveedor:</span>
-                        <span className="font-bold text-orange-700">
-                          {currency} {Math.max(0, formTotalPurchase - (Number(initialSupplierDeposit) || 0)).toFixed(2)}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={saving}
-                className={`w-full text-white font-semibold py-2.5 rounded transition ${
-                  isAdmin && purchasePaymentType === 'credit'
-                    ? 'bg-orange-600 hover:bg-orange-700'
-                    : 'bg-blue-600 hover:bg-blue-700'
-                }`}
-              >
-                {saving
-                  ? 'Registrando...'
-                  : isAdmin && purchasePaymentType === 'cash'
-                  ? `Registrar Compra (- ${currency} ${formTotalPurchase.toFixed(2)})`
-                  : isAdmin && purchasePaymentType === 'credit'
-                  ? `Registrar Compra a Crédito (${currency} ${formTotalPurchase.toFixed(2)})`
-                  : 'Agregar al Inventario'}
-              </button>
-            </form>
-          </div>
-
-          <div className="lg:col-span-2 bg-white p-6 rounded-lg shadow">
-            <div className="flex flex-wrap justify-between items-center mb-4 gap-3 border-b pb-3">
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setActiveTab('stock')}
-                  className={`px-4 py-1.5 rounded-lg text-sm font-bold transition ${
-                    activeTab === 'stock'
-                      ? 'bg-gray-900 text-white'
-                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                  }`}
-                >
-                  Inventario Actual ({items.length})
-                </button>
-                {isAdmin && (
-                  <button
-                    onClick={() => setActiveTab('purchases')}
-                    className={`px-4 py-1.5 rounded-lg text-sm font-bold transition flex items-center gap-1.5 ${
-                      activeTab === 'purchases'
-                        ? 'bg-red-600 text-white'
-                        : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                    }`}
-                  >
-                    <span>Compras y Créditos ({purchases.length})</span>
-                    {pendingPurchasesCount > 0 && (
-                      <span className="bg-orange-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">
-                        {pendingPurchasesCount} pend.
-                      </span>
-                    )}
-                  </button>
-                )}
-              </div>
-
-              {activeTab === 'stock' && hasActiveFilters && (
-                <button
-                  onClick={clearFilters}
-                  className="text-xs text-blue-600 hover:underline font-medium"
-                >
-                  Limpiar filtros
-                </button>
-              )}
-
-              {activeTab === 'purchases' && isAdmin && (
-                <div className="flex gap-1.5 bg-gray-100 p-1 rounded-lg">
-                  <button
-                    onClick={() => setPurchaseFilter('all')}
-                    className={`px-2.5 py-1 rounded text-xs font-semibold ${
-                      purchaseFilter === 'all' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'
-                    }`}
-                  >
-                    Todas ({purchases.length})
-                  </button>
-                  <button
-                    onClick={() => setPurchaseFilter('pending')}
-                    className={`px-2.5 py-1 rounded text-xs font-semibold ${
-                      purchaseFilter === 'pending' ? 'bg-orange-500 text-white shadow-sm' : 'text-orange-700'
-                    }`}
-                  >
-                    Por Pagar ({pendingPurchasesCount})
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {activeTab === 'stock' || !isAdmin ? (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mb-4 bg-gray-50 p-3 rounded-lg border border-gray-200">
-                  <input
-                    type="text"
-                    value={searchTerm}
-                    onChange={e => setSearchTerm(e.target.value)}
-                    placeholder="Buscar equipo o pieza..."
-                    className="border border-gray-300 p-2 rounded text-xs bg-white"
-                  />
-                  <select
-                    value={filterCategory}
-                    onChange={e => setFilterCategory(e.target.value)}
-                    className="border border-gray-300 p-2 rounded text-xs bg-white"
-                  >
-                    <option value="Todas">Todas las categorías</option>
-                    {categories.map(cat => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
-                  </select>
-                  <select
-                    value={filterCondition}
-                    onChange={e => setFilterCondition(e.target.value)}
-                    className="border border-gray-300 p-2 rounded text-xs bg-white"
-                  >
-                    <option value="Todos">Todos los estados</option>
-                    <option value="Reacondicionado - Grado A">Reacondicionado - Grado A</option>
-                    <option value="Usado - Buen estado">Usado - Buen estado</option>
-                    <option value="En taller / Para reparación">En taller / Para reparación</option>
-                    <option value="Para repuestos">Para repuestos</option>
-                  </select>
-                  <label className="flex items-center gap-2 text-xs text-gray-700 font-medium px-2 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={onlyInStock}
-                      onChange={e => setOnlyInStock(e.target.checked)}
-                      className="rounded border-gray-300 text-blue-600"
-                    />
-                    Solo con stock (&gt; 0)
-                  </label>
-                </div>
-
-                {loading ? (
-                  <p className="text-gray-500 text-sm">Cargando inventario...</p>
-                ) : items.length === 0 ? (
-                  <p className="text-gray-500 text-sm">No hay equipos registrados aún.</p>
-                ) : filteredItems.length === 0 ? (
-                  <p className="text-gray-500 text-sm">Ningún equipo coincide con los filtros aplicados.</p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b bg-gray-50 text-xs font-semibold text-gray-600 uppercase">
-                          <th className="p-3">Equipo / Pieza</th>
-                          <th className="p-3">Categoría</th>
-                          <th className="p-3">Estado</th>
-                          {canManageCostAndPrice && <th className="p-3">Costo</th>}
-                          {canManageCostAndPrice && <th className="p-3">Venta</th>}
-                          <th className="p-3 text-center">Stock</th>
-                          <th className="p-3 text-center">Acciones</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y text-sm text-gray-700">
-                        {filteredItems.map(item => (
-                          <tr key={item.id} className="hover:bg-gray-50">
-                            <td className="p-3 font-medium">{item.name}</td>
-                            <td className="p-3 text-xs">{item.category}</td>
-                            <td className="p-3 text-xs">{item.condition}</td>
-                            {canManageCostAndPrice && <td className="p-3">{currency} {item.cost}</td>}
-                            {canManageCostAndPrice && <td className="p-3 font-semibold text-green-700">{currency} {item.price}</td>}
-                            <td className="p-3">
-                              {isAdmin ? (
-                                <div className="flex items-center justify-center gap-1.5">
-                                  <button
-                                    onClick={() => handleUpdateStock(item.id, item.stock, -1)}
-                                    className="bg-gray-200 hover:bg-gray-300 text-gray-800 px-2 py-0.5 rounded font-bold text-xs"
-                                  >
-                                    -
-                                  </button>
-                                  <span className={`font-bold min-w-[1.25rem] text-center ${item.stock === 0 ? 'text-red-600' : ''}`}>
-                                    {item.stock}
-                                  </span>
-                                  <button
-                                    onClick={() => handleUpdateStock(item.id, item.stock, 1)}
-                                    className="bg-gray-200 hover:bg-gray-300 text-gray-800 px-2 py-0.5 rounded font-bold text-xs"
-                                  >
-                                    +
-                                  </button>
-                                </div>
-                              ) : (
-                                <div className="text-center">
-                                  <span className={`font-bold px-2.5 py-0.5 rounded-full text-xs ${item.stock === 0 ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-800'}`}>
-                                    {item.stock}
-                                  </span>
-                                </div>
-                              )}
-                            </td>
-                            <td className="p-3">
-                              <div className="flex items-center justify-center gap-1.5">
-                                {canManageCostAndPrice && (
-                                  <button
-                                    onClick={() => openEditModal(item)}
-                                    title="Editar equipo, costo, precio o estado"
-                                    className="bg-blue-100 hover:bg-blue-200 text-blue-800 text-xs font-semibold px-2 py-1 rounded transition"
-                                  >
-                                    Editar
-                                  </button>
-                                )}
-                                {(item.category === 'Laptops' || item.category === 'PCs de Escritorio' || item.category === 'Tablets') && item.stock > 0 && (
-                                  <button
-                                    onClick={() => openUpgradeModal(item)}
-                                    title="Instalar RAM, SSD o componente del stock"
-                                    className="bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold px-2 py-1 rounded transition"
-                                  >
-                                    + Mejorar
-                                  </button>
-                                )}
-                                {item.name.includes('+') && item.stock > 0 && (
-                                  <button
-                                    onClick={() => openUndoModal(item)}
-                                    title="Deshacer mejora / desarmar equipo y devolver componente"
-                                    className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold px-2 py-1 rounded transition"
-                                  >
-                                    Deshacer
-                                  </button>
-                                )}
-                                {isAdmin && (
-                                  <button
-                                    onClick={() => openDeleteModal(item)}
-                                    title="Eliminar registro"
-                                    className="bg-red-100 hover:bg-red-200 text-red-700 text-xs font-semibold px-2 py-1 rounded transition"
-                                  >
-                                    ✕
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div>
-                {displayedPurchases.length === 0 ? (
-                  <p className="text-sm text-gray-500">
-                    {purchaseFilter === 'pending'
-                      ? 'No tienes compras a crédito pendientes de pago.'
-                      : 'Aún no hay compras registradas.'}
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b bg-gray-50 text-xs font-semibold text-gray-600 uppercase">
-                          <th className="p-3">Equipo / Proveedor</th>
-                          <th className="p-3 text-center">Cant.</th>
-                          <th className="p-3">Total Compra</th>
-                          <th className="p-3">Pagado</th>
-                          <th className="p-3">Saldo Deuda</th>
-                          <th className="p-3">Fecha</th>
-                          <th className="p-3 text-center">Acción</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y text-sm text-gray-700">
-                        {displayedPurchases.map(p => {
-                          const paid = getPurchasePaidAmount(p)
-                          const debt = getPurchasePendingDebt(p)
-                          const hasDebt = debt > 0.009
-                          return (
-                            <tr key={p.id} className={hasDebt ? 'bg-orange-50/50 hover:bg-orange-50' : 'hover:bg-gray-50'}>
-                              <td className="p-3">
-                                <p className="font-medium text-gray-900">{p.item_name}</p>
-                                <p className="text-xs text-gray-500">{cleanSupplierName(p.supplier)}</p>
-                              </td>
-                              <td className="p-3 text-center font-semibold">{p.quantity}</td>
-                              <td className="p-3 font-semibold">{currency} {Number(p.total_cost).toFixed(2)}</td>
-                              <td className="p-3 text-red-600 font-semibold">{currency} {paid.toFixed(2)}</td>
-                              <td className="p-3">
-                                {hasDebt ? (
-                                  <span className="font-bold text-orange-700">{currency} {debt.toFixed(2)}</span>
-                                ) : (
-                                  <span className="text-xs text-gray-400">{currency} 0.00</span>
-                                )}
-                              </td>
-                              <td className="p-3 text-xs text-gray-500">
-                                {new Date(p.created_at).toLocaleDateString()}
-                              </td>
-                              <td className="p-3 text-center">
-                                {hasDebt ? (
-                                  <button
-                                    onClick={() => openPaySupplierModal(p)}
-                                    className="bg-orange-600 hover:bg-orange-700 text-white px-2.5 py-1 rounded text-xs font-semibold transition"
-                                  >
-                                    Pagar / Abonar
-                                  </button>
-                                ) : (
-                                  <span className="text-xs text-green-700 font-medium">Liquidado</span>
-                                )}
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
             )}
           </div>
-        </div>
-      </div>
 
-      {paySupplierModalOpen && targetCreditPurchase && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6 border border-gray-200">
-            <h3 className="text-lg font-bold text-gray-900 mb-1">Pagar / Abonar Compra a Crédito</h3>
-            <p className="text-xs text-gray-500 mb-4">
-              Proveedor: <span className="font-semibold text-gray-800">{cleanSupplierName(targetCreditPurchase.supplier)}</span> — {targetCreditPurchase.item_name}
-            </p>
+          {/* Encabezado de la Nota */}
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-gray-50 p-4 rounded-lg border">
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Proveedor
+              </label>
+              <input
+                type="text"
+                value={supplier}
+                onChange={e => setSupplier(e.target.value)}
+                placeholder="Ej. Importadora / Proveedor"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              />
+            </div>
 
-            <form onSubmit={handleConfirmSupplierPayment} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Monto a pagar ahora ({currency})
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Condición de Pago
+              </label>
+              <select
+                value={paymentStatus}
+                onChange={e =>
+                  setPaymentStatus(e.target.value as 'Pagado' | 'Crédito Pendiente')
+                }
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                <option value="Pagado">Pagado</option>
+                <option value="Crédito Pendiente">Crédito Pendiente</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Monto Pagado (Bs.)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                disabled={paymentStatus === 'Pagado'}
+                value={paymentStatus === 'Pagado' ? draftTotal.toFixed(2) : amountPaidInput}
+                onChange={e => setAmountPaidInput(e.target.value)}
+                placeholder="0.00"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white disabled:bg-gray-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Observación / N° Factura o Recibo
+              </label>
+              <input
+                type="text"
+                value={noteObservations}
+                onChange={e => setNoteObservations(e.target.value)}
+                placeholder="Opcional"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              />
+            </div>
+          </div>
+
+          {/* Formulario para agregar ítem a la nota */}
+          <form
+            onSubmit={handleAddLineToNote}
+            className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+          >
+            <div className="md:col-span-3">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Producto Existente (Opcional)
+              </label>
+              <select
+                value={selectedExistingId}
+                onChange={e => handleSelectExistingProduct(e.target.value)}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                <option value="">-- Nuevo o escribir nombre --</option>
+                {items.map(prod => (
+                  <option key={prod.id} value={prod.id}>
+                    {prod.name} (Stock: {prod.stock})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-3">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Nombre del Producto (Nuevo o Existente)
+              </label>
+              <input
+                type="text"
+                value={lineName}
+                onChange={e => setLineName(e.target.value)}
+                placeholder="Ej. Laptop Dell Latitude 5420"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Categoría
+              </label>
+              <select
+                value={lineCategory}
+                onChange={e => setLineCategory(e.target.value)}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                {categories.map(cat => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-1">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Cant.
+              </label>
+              <input
+                type="number"
+                min="1"
+                value={lineQty}
+                onChange={e => setLineQty(e.target.value)}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+
+            <div className="md:col-span-1">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Costo
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={lineCost}
+                onChange={e => setLineCost(e.target.value)}
+                placeholder="0.00"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+
+            <div className="md:col-span-2 flex gap-2">
+              <div className="flex-1">
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  P. Venta
                 </label>
                 <input
                   type="number"
                   step="0.01"
-                  min="0.01"
-                  max={getPurchasePendingDebt(targetCreditPurchase)}
-                  value={supplierInstallmentAmount}
-                  onChange={e => setSupplierInstallmentAmount(e.target.value)}
-                  required
-                  className="w-full border border-gray-300 p-2 rounded text-sm font-bold text-orange-800"
+                  min="0"
+                  value={linePrice}
+                  onChange={e => setLinePrice(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full p-2 border border-gray-300 rounded-lg text-sm"
                 />
               </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaySupplierModalOpen(false)
-                    setTargetCreditPurchase(null)
-                  }}
-                  className="px-4 py-2 bg-gray-200 text-gray-800 rounded text-sm hover:bg-gray-300 font-medium"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingSupplierPayment}
-                  className="px-4 py-2 bg-orange-600 text-white rounded text-sm hover:bg-orange-700 font-semibold"
-                >
-                  {savingSupplierPayment ? 'Registrando...' : 'Confirmar Pago'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {editModalOpen && editingItem && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6 border border-gray-200">
-            <h3 className="text-lg font-bold text-gray-900 mb-1">Editar Equipo / Componente</h3>
-            <p className="text-xs text-gray-500 mb-4">
-              Modifica los datos, costo, precio o estado de <span className="font-semibold text-gray-800">{editingItem.name}</span>.
-            </p>
-
-            <form onSubmit={handleSaveEdit} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Descripción del Equipo / Pieza</label>
-                <input
-                  type="text"
-                  value={editName}
-                  onChange={e => setEditName(e.target.value)}
-                  required
-                  className="w-full border border-gray-300 p-2 rounded text-sm"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Categoría</label>
-                  <select
-                    value={editCategory}
-                    onChange={e => setEditCategory(e.target.value)}
-                    className="w-full border border-gray-300 p-2 rounded text-sm bg-white"
-                  >
-                    {categories.map(cat => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Estado / Condición</label>
-                  <select
-                    value={editCondition}
-                    onChange={e => setEditCondition(e.target.value)}
-                    className="w-full border border-gray-300 p-2 rounded text-sm bg-white"
-                  >
-                    <option value="Reacondicionado - Grado A">Reacondicionado - Grado A</option>
-                    <option value="Usado - Buen estado">Usado - Buen estado</option>
-                    <option value="En taller / Para reparación">En taller / Para reparación</option>
-                    <option value="Para repuestos">Para repuestos</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className={`grid ${canManageCostAndPrice ? 'grid-cols-3' : 'grid-cols-1'} gap-3`}>
-                {canManageCostAndPrice && (
-                  <>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-700 mb-1">Costo ({currency})</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editCost}
-                        onChange={e => setEditCost(e.target.value)}
-                        required
-                        className="w-full border border-gray-300 p-2 rounded text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-700 mb-1">Venta ({currency})</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editPrice}
-                        onChange={e => setEditPrice(e.target.value)}
-                        required
-                        className="w-full border border-gray-300 p-2 rounded text-sm font-semibold text-green-700"
-                      />
-                    </div>
-                  </>
-                )}
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">Stock</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={editStock}
-                    onChange={e => setEditStock(e.target.value)}
-                    required
-                    className="w-full border border-gray-300 p-2 rounded text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditModalOpen(false)
-                    setEditingItem(null)
-                  }}
-                  className="px-4 py-2 bg-gray-200 text-gray-800 rounded text-sm hover:bg-gray-300 font-medium"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={updatingItem}
-                  className="px-4 py-2 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 font-semibold"
-                >
-                  {updatingItem ? 'Guardando...' : 'Guardar Cambios'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal de Eliminación con Detección Automática y Selección Múltiple */}
-      {deleteModalOpen && itemToDelete && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg shadow-xl max-w-lg w-full p-6 border border-gray-200">
-            <h3 className="text-lg font-bold text-gray-900 mb-1">Eliminar Equipo del Inventario</h3>
-            <p className="text-xs text-gray-500 mb-4">
-              Vas a eliminar <span className="font-semibold text-gray-800">{itemToDelete.name}</span>. Se han identificado automáticamente los componentes asociados sugeridos para reingresar al stock:
-            </p>
-
-            <form onSubmit={handleConfirmDelete} className="space-y-4">
-              <div className="bg-amber-50 border border-amber-200 p-3 rounded-lg max-h-60 overflow-y-auto space-y-2.5">
-                <label className="block text-xs font-bold text-amber-900 uppercase">
-                  Selecciona los ítems a devolver al stock:
-                </label>
-                {items.filter(i => i.id !== itemToDelete.id).length === 0 ? (
-                  <p className="text-xs text-gray-500">No hay otros ítems en el inventario.</p>
-                ) : (
-                  items.filter(i => i.id !== itemToDelete.id).map(it => {
-                    const sel = returnSelections[it.id] || { selected: false, quantity: 1 }
-                    return (
-                      <div key={it.id} className="bg-white border border-amber-200 p-2.5 rounded flex items-center justify-between gap-2 shadow-sm">
-                        <div className="flex items-center gap-2 flex-1">
-                          <input
-                            type="checkbox"
-                            checked={sel.selected}
-                            onChange={e => {
-                              setReturnSelections({
-                                ...returnSelections,
-                                [it.id]: { ...sel, selected: e.target.checked }
-                              })
-                            }}
-                            className="rounded border-gray-300 text-amber-600 focus:ring-amber-500 w-4 h-4"
-                          />
-                          <div className="text-xs">
-                            <span className="font-bold text-gray-900">{it.name}</span>
-                            <span className="block text-[10px] text-gray-500">[{it.category}] - Stock actual: {it.stock}</span>
-                          </div>
-                        </div>
-                        {sel.selected && (
-                          <div className="w-20">
-                            <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">Cantidad</label>
-                            <input
-                              type="number"
-                              min="1"
-                              value={sel.quantity}
-                              onChange={e => {
-                                setReturnSelections({
-                                  ...returnSelections,
-                                  [it.id]: { ...sel, quantity: Math.max(1, Number(e.target.value) || 1) }
-                                })
-                              }}
-                              className="w-full border border-amber-300 p-1 rounded text-xs font-bold text-center bg-amber-50"
-                              required
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })
-                )}
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDeleteModalOpen(false)
-                    setItemToDelete(null)
-                  }}
-                  className="px-4 py-2 bg-gray-200 text-gray-800 rounded text-sm hover:bg-gray-300 font-medium"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={deletingWithRestock}
-                  className="px-4 py-2 bg-red-600 text-white rounded text-sm hover:bg-red-700 font-semibold"
-                >
-                  {deletingWithRestock ? 'Eliminando...' : 'Confirmar Eliminación'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal de Deshacer Mejora */}
-      {undoModalOpen && itemToUndo && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6 border border-gray-200">
-            <h3 className="text-lg font-bold text-gray-900 mb-1">Deshacer Mejora / Revertir Ensamblaje</h3>
-            <p className="text-xs text-gray-500 mb-4">
-              Estás deshaciendo mejoras en <span className="font-semibold text-gray-800">{itemToUndo.name}</span> (Stock actual: {itemToUndo.stock}).
-            </p>
-
-            <form onSubmit={handleConfirmUndoUpgrade} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">
-                  Unidades a deshacer / desarmar
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max={itemToUndo.stock}
-                  value={undoUnits}
-                  onChange={e => setUndoUnits(Math.max(1, Math.min(itemToUndo.stock, Number(e.target.value) || 1)))}
-                  required
-                  className="w-full border border-gray-300 p-2 rounded text-sm font-bold text-purple-900 bg-purple-50"
-                />
-              </div>
-
-              <div className="bg-gray-50 border border-gray-200 p-3 rounded-lg space-y-3">
-                <div>
-                  <label className="block text-xs font-bold text-gray-800 mb-1">
-                    Componente a devolver al inventario (Opcional)
-                  </label>
-                  <select
-                    value={returnCompId}
-                    onChange={e => setReturnCompId(e.target.value)}
-                    className="w-full border border-gray-300 p-2 rounded text-xs bg-white font-medium"
-                  >
-                    <option value="">-- No devolver componente --</option>
-                    {items.map(it => (
-                      <option key={it.id} value={it.id}>
-                        [{it.category}] {it.name} (Stock: {it.stock})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {returnCompId && (
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 mb-1">
-                      Cantidad de unidades de componente por equipo desarmado
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={returnCompQtyPerUnit}
-                      onChange={e => setReturnCompQtyPerUnit(Math.max(1, Number(e.target.value) || 1))}
-                      required
-                      className="w-full border border-gray-300 p-2 rounded text-xs bg-white font-bold"
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className="bg-blue-50 border border-blue-200 p-3 rounded-lg space-y-3">
-                <div>
-                  <label className="block text-xs font-bold text-blue-900 mb-1">
-                    Restaurar stock al equipo base (Opcional)
-                  </label>
-                  <select
-                    value={targetBaseId}
-                    onChange={e => setTargetBaseId(e.target.value)}
-                    className="w-full border border-blue-300 p-2 rounded text-xs bg-white font-medium"
-                  >
-                    <option value="">-- Crear / Restaurar como nuevo ítem base --</option>
-                    {items.filter(i => i.id !== itemToUndo.id).map(it => (
-                      <option key={it.id} value={it.id}>
-                        [{it.category}] {it.name} (Stock: {it.stock})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {!targetBaseId && (
-                  <div>
-                    <label className="block text-xs font-semibold text-blue-900 mb-1">
-                      Nombre del equipo base restaurado
-                    </label>
-                    <input
-                      type="text"
-                      value={baseItemNameInput}
-                      onChange={e => setBaseItemNameInput(e.target.value)}
-                      required
-                      placeholder="Ej: ThinkPad T480"
-                      className="w-full border border-blue-300 p-2 rounded text-xs bg-white font-bold"
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUndoModalOpen(false)
-                    setItemToUndo(null)
-                  }}
-                  className="px-4 py-2 bg-gray-200 text-gray-800 rounded text-sm hover:bg-gray-300 font-medium"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={undoing}
-                  className="px-4 py-2 bg-purple-600 text-white rounded text-sm hover:bg-purple-700 font-semibold"
-                >
-                  {undoing ? 'Procesando...' : 'Confirmar Deshacer Mejora'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {upgradeModalOpen && baseEquipment && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6 border border-gray-200">
-            <h3 className="text-lg font-bold text-gray-900 mb-1">Mejorar / Repotenciar Equipo</h3>
-            <p className="text-xs text-gray-500 mb-4">
-              Instala un componente en <span className="font-semibold text-gray-800">{baseEquipment.name}</span>. Se descontará del stock disponible.
-            </p>
-
-            <form onSubmit={handleApplyUpgrade} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Componente a Instalar</label>
-                <select
-                  value={selectedComponentId}
-                  onChange={e => handleSelectComponent(e.target.value)}
-                  required
-                  className="w-full border border-gray-300 p-2 rounded text-sm bg-white"
-                >
-                  <option value="">-- Seleccionar pieza / componente --</option>
-                  {availableComponents.map(comp => (
-                    <option key={comp.id} value={comp.id}>
-                      [{comp.category}] {comp.name} (Stock: {comp.stock}{canManageCostAndPrice ? ` | Costo: ${currency} ${comp.cost}` : ''})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {selectedComponent && (
-                <>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Unidades a mejorar (Stock disponible: {baseEquipment.stock})
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max={baseEquipment.stock}
-                      value={unitsToUpgrade}
-                      onChange={e => setUnitsToUpgrade(Math.max(1, Math.min(baseEquipment.stock, Number(e.target.value) || 1)))}
-                      required
-                      className="w-full border border-gray-300 p-2 rounded text-sm font-bold text-blue-800"
-                    />
-                  </div>
-
-                  <div className={`grid ${canManageCostAndPrice ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Cantidad a instalar</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max={selectedComponent.stock}
-                        value={componentQty}
-                        onChange={e => handleComponentQtyChange(Number(e.target.value))}
-                        required
-                        className="w-full border border-gray-300 p-2 rounded text-sm"
-                      />
-                    </div>
-                    {canManageCostAndPrice && (
-                      <div className="bg-gray-50 p-2 rounded border border-gray-200 flex flex-col justify-center">
-                        <span className="text-[11px] text-gray-500 uppercase font-semibold">Nuevo Costo Total</span>
-                        <span className="text-base font-bold text-gray-900">
-                          {currency} {calculatedNewCost.toFixed(2)}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Nueva Descripción del Equipo</label>
-                    <input
-                      type="text"
-                      value={newEquipmentName}
-                      onChange={e => setNewEquipmentName(e.target.value)}
-                      required
-                      className="w-full border border-gray-300 p-2 rounded text-sm"
-                    />
-                  </div>
-
-                  {canManageCostAndPrice && (
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Nuevo Precio de Venta ({currency})</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={newSalePrice}
-                        onChange={e => setNewSalePrice(e.target.value)}
-                        required
-                        className="w-full border border-gray-300 p-2 rounded text-sm font-semibold text-green-700"
-                      />
-                    </div>
-                  )}
-                </>
-              )}
-
-              <div className="flex justify-end gap-2 pt-3 border-t">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUpgradeModalOpen(false)
-                    setBaseEquipment(null)
-                  }}
-                  className="px-4 py-2 bg-gray-200 text-gray-800 rounded text-sm hover:bg-gray-300 font-medium"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={upgrading || !selectedComponentId}
-                  className="px-4 py-2 bg-amber-500 text-white rounded text-sm hover:bg-amber-600 font-semibold disabled:opacity-50"
-                >
-                  {upgrading ? 'Aplicando mejora...' : 'Confirmar Mejora'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      {/* Modal de Formulario: Nota de Ingreso de Inventario (Múltiples Ítems) */}
-      {entryNoteModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-white rounded-lg shadow-xl max-w-4xl w-full p-6 border border-gray-200 my-8">
-            <div className="flex justify-between items-start border-b pb-3 mb-4">
-              <div>
-                <h3 className="text-xl font-bold text-gray-900">Nueva Nota de Ingreso de Inventario</h3>
-                <p className="text-xs text-gray-500">
-                  Registra el ingreso de uno o varios equipos/componentes al stock y genera su comprobante imprimible.
-                </p>
-              </div>
-              <span className="bg-emerald-100 text-emerald-800 text-xs font-mono font-bold px-3 py-1 rounded">
-                {noteNumber}
-              </span>
+              <button
+                type="submit"
+                className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-lg text-sm font-bold shrink-0"
+              >
+                + Ítem
+              </button>
             </div>
+          </form>
 
-            <form onSubmit={handleConfirmEntryNote} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-gray-50 p-3.5 rounded-lg border border-gray-200">
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">N° Nota de Ingreso</label>
-                  <input
-                    type="text"
-                    value={noteNumber}
-                    onChange={e => setNoteNumber(e.target.value)}
-                    required
-                    className="w-full border border-gray-300 p-2 rounded text-xs font-mono font-bold bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">
-                    Proveedor / Origen {isAdmin && notePaymentType === 'credit' ? '*' : '(Opcional)'}
-                  </label>
-                  <input
-                    type="text"
-                    value={noteSupplier}
-                    onChange={e => setNoteSupplier(e.target.value)}
-                    required={isAdmin && notePaymentType === 'credit'}
-                    placeholder="Ej: Importadora Tech / Lote #4"
-                    className="w-full border border-gray-300 p-2 rounded text-xs bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">N° Factura / Guía / Obs.</label>
-                  <input
-                    type="text"
-                    value={noteReference}
-                    onChange={e => setNoteReference(e.target.value)}
-                    placeholder="Ej: Fact. 00451 / Entrega directa"
-                    className="w-full border border-gray-300 p-2 rounded text-xs bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Afectación Contable</label>
-                  <select
-                    value={notePaymentType}
-                    onChange={e => setNotePaymentType(e.target.value as 'cash' | 'credit' | 'none')}
-                    className="w-full border border-gray-300 p-2 rounded text-xs font-semibold bg-white"
-                  >
-                    {isAdmin && <option value="cash">Contado (Descuenta Capital)</option>}
-                    {isAdmin && <option value="credit">A Crédito (Cuenta por Pagar)</option>}
-                    <option value="none">Ingreso Directo a Stock (Sin caja)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
-                <div className="flex justify-between items-center">
-                  <span className="text-xs font-bold text-gray-800 uppercase">Detalle de Equipos / Piezas que Ingresan</span>
-                  <button
-                    type="button"
-                    onClick={handleAddNoteLine}
-                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3 py-1.5 rounded transition"
-                  >
-                    + Agregar Fila
-                  </button>
-                </div>
-
-                {noteLines.map((line, idx) => (
-                  <div key={idx} className="bg-white border border-gray-300 p-3 rounded-lg shadow-sm space-y-2.5">
-                    <div className="flex flex-wrap justify-between items-center gap-2 border-b border-gray-100 pb-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-gray-500">#{idx + 1}</span>
-                        <select
-                          value={line.mode}
-                          onChange={e => handleUpdateNoteLine(idx, 'mode', e.target.value)}
-                          className="border border-gray-300 rounded px-2 py-1 text-xs font-semibold bg-gray-50"
-                        >
-                          <option value="new">Ítem Nuevo en Catálogo</option>
-                          <option value="existing">Sumar a Ítem Existente</option>
-                        </select>
-                      </div>
-                      {noteLines.length > 1 && (
+          {/* Detalle de ítems agregados a la nota actual */}
+          {draftLines.length > 0 && (
+            <div className="border rounded-lg overflow-hidden">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-gray-100 border-b text-xs uppercase text-gray-600">
+                    <th className="p-2.5">Producto</th>
+                    <th className="p-2.5">Catálogo</th>
+                    <th className="p-2.5 text-center">Cant.</th>
+                    <th className="p-2.5 text-right">Costo Unit.</th>
+                    <th className="p-2.5 text-right">Subtotal</th>
+                    <th className="p-2.5 text-center">Quitar</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {draftLines.map(line => (
+                    <tr key={line.tempId}>
+                      <td className="p-2.5 font-semibold text-gray-900">
+                        {line.itemName}
+                      </td>
+                      <td className="p-2.5 text-xs">
+                        {line.isNewProduct ? (
+                          <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
+                            Nuevo (se creará)
+                          </span>
+                        ) : (
+                          <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded font-semibold">
+                            Existente (+Stock)
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-2.5 text-center font-bold">{line.quantity}</td>
+                      <td className="p-2.5 text-right">
+                        Bs. {line.unitCost.toFixed(2)}
+                      </td>
+                      <td className="p-2.5 text-right font-bold">
+                        Bs. {(line.quantity * line.unitCost).toFixed(2)}
+                      </td>
+                      <td className="p-2.5 text-center">
                         <button
                           type="button"
-                          onClick={() => handleRemoveNoteLine(idx)}
-                          className="text-xs text-red-600 hover:text-red-800 font-semibold"
+                          onClick={() => handleRemoveDraftLine(line.tempId)}
+                          className="text-xs text-red-600 hover:underline font-semibold"
                         >
-                          Quitar fila ✕
+                          Quitar
                         </button>
-                      )}
-                    </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
 
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                      {line.mode === 'existing' ? (
-                        <div className="md:col-span-5">
-                          <label className="block text-[11px] font-semibold text-gray-600 mb-1">Equipo / Pieza Existente</label>
-                          <select
-                            value={line.existingId}
-                            onChange={e => handleUpdateNoteLine(idx, 'existingId', e.target.value)}
-                            required
-                            className="w-full border border-gray-300 p-1.5 rounded text-xs bg-white"
-                          >
-                            <option value="">-- Seleccionar del inventario --</option>
-                            {items.map(it => (
-                              <option key={it.id} value={it.id}>
-                                {it.name} (Stock actual: {it.stock})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="md:col-span-3">
-                            <label className="block text-[11px] font-semibold text-gray-600 mb-1">Descripción</label>
-                            <input
-                              type="text"
-                              value={line.name}
-                              onChange={e => handleUpdateNoteLine(idx, 'name', e.target.value)}
-                              required
-                              placeholder="Ej: Dell Latitude 5490 i5"
-                              className="w-full border border-gray-300 p-1.5 rounded text-xs"
-                            />
-                          </div>
-                          <div className="md:col-span-2">
-                            <label className="block text-[11px] font-semibold text-gray-600 mb-1">Categoría</label>
-                            <select
-                              value={line.category}
-                              onChange={e => handleUpdateNoteLine(idx, 'category', e.target.value)}
-                              className="w-full border border-gray-300 p-1.5 rounded text-xs bg-white"
-                            >
-                              {categories.map(cat => (
-                                <option key={cat} value={cat}>{cat}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </>
-                      )}
-
-                      <div className="md:col-span-2">
-                        <label className="block text-[11px] font-semibold text-gray-600 mb-1">Estado</label>
-                        <select
-                          value={line.condition}
-                          onChange={e => handleUpdateNoteLine(idx, 'condition', e.target.value)}
-                          disabled={line.mode === 'existing'}
-                          className="w-full border border-gray-300 p-1.5 rounded text-xs bg-white disabled:bg-gray-100"
-                        >
-                          <option value="Reacondicionado - Grado A">Grado A</option>
-                          <option value="Usado - Buen estado">Buen estado</option>
-                          <option value="En taller / Para reparación">Para reparación</option>
-                          <option value="Para repuestos">Para repuestos</option>
-                        </select>
-                      </div>
-
-                      <div className="md:col-span-1">
-                        <label className="block text-[11px] font-semibold text-gray-600 mb-1">Cant.</label>
-                        <input
-                          type="number"
-                          min="1"
-                          value={line.quantity}
-                          onChange={e => handleUpdateNoteLine(idx, 'quantity', Math.max(1, Number(e.target.value) || 1))}
-                          required
-                          className="w-full border border-gray-300 p-1.5 rounded text-xs text-center font-bold"
-                        />
-                      </div>
-
-                      {canManageCostAndPrice && (
-                        <>
-                          <div className="md:col-span-2">
-                            <label className="block text-[11px] font-semibold text-gray-600 mb-1">Costo Unit. ({currency})</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={line.unit_cost}
-                              onChange={e => handleUpdateNoteLine(idx, 'unit_cost', Number(e.target.value) || 0)}
-                              className="w-full border border-gray-300 p-1.5 rounded text-xs"
-                            />
-                          </div>
-                          <div className="md:col-span-2">
-                            <label className="block text-[11px] font-semibold text-gray-600 mb-1">Precio Venta ({currency})</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={line.sale_price}
-                              onChange={e => handleUpdateNoteLine(idx, 'sale_price', Number(e.target.value) || 0)}
-                              className="w-full border border-gray-300 p-1.5 rounded text-xs font-semibold text-green-700"
-                            />
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-lg flex flex-wrap justify-between items-center text-sm">
-                <div>
-                  <span className="text-gray-700 font-medium">Total Unidades a Ingresar: </span>
-                  <span className="font-bold text-gray-900">
-                    {noteLines.reduce((acc, l) => acc + Math.max(1, Number(l.quantity) || 1), 0)} unid.
+              <div className="flex flex-wrap justify-between items-center bg-gray-50 p-4 border-t gap-3">
+                <div className="text-sm space-x-4">
+                  <span>
+                    Total Nota: <strong>Bs. {draftTotal.toFixed(2)}</strong>
                   </span>
-                </div>
-                {canManageCostAndPrice && (
-                  <div>
-                    <span className="text-gray-700 font-medium">Valor Total Nota: </span>
-                    <span className="font-extrabold text-emerald-800 text-base">
-                      {currency}{' '}
-                      {noteLines
-                        .reduce(
-                          (acc, l) =>
-                            acc + Math.max(1, Number(l.quantity) || 1) * (Number(l.unit_cost) || 0),
-                          0
-                        )
-                        .toFixed(2)}
+                  <span>
+                    Pagado: <strong className="text-emerald-700">Bs. {computedPaidAmount.toFixed(2)}</strong>
+                  </span>
+                  {computedPendingAmount > 0 && (
+                    <span>
+                      Saldo: <strong className="text-amber-700">Bs. {computedPendingAmount.toFixed(2)}</strong>
                     </span>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t">
                 <button
                   type="button"
-                  onClick={() => setEntryNoteModalOpen(false)}
-                  className="px-4 py-2 bg-gray-200 text-gray-800 rounded text-sm hover:bg-gray-300 font-medium"
+                  disabled={savingNote}
+                  onClick={handleSavePurchaseNote}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-lg text-sm font-bold disabled:bg-gray-300"
                 >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingEntryNote}
-                  className="px-5 py-2 bg-emerald-600 text-white rounded text-sm hover:bg-emerald-700 font-bold shadow"
-                >
-                  {savingEntryNote ? 'Procesando Ingreso...' : 'Registrar y Generar Nota de Ingreso'}
+                  {savingNote ? 'Guardando Nota...' : 'Guardar Nota de Compra'}
                 </button>
               </div>
-            </form>
+            </div>
+          )}
+        </div>
+
+        {/* Stock Actual en Inventario */}
+        <div className="bg-white p-6 rounded-xl shadow border border-gray-100">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+            <h2 className="text-lg font-bold text-gray-900">
+              Stock Actual en Inventario ({filteredInventory.length})
+            </h2>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+                placeholder="Buscar ítem..."
+                className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
+              />
+              <select
+                value={selectedCategory}
+                onChange={e => setSelectedCategory(e.target.value)}
+                className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm bg-white"
+              >
+                <option value="Todas">Todas las categorías</option>
+                {categories.map(cat => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {loading ? (
+            <p className="text-sm text-gray-500">Cargando inventario...</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-gray-50 border-b text-xs uppercase text-gray-600">
+                    <th className="p-2.5">Producto</th>
+                    <th className="p-2.5">Categoría</th>
+                    <th className="p-2.5 text-center">Stock</th>
+                    <th className="p-2.5 text-right">Costo</th>
+                    <th className="p-2.5 text-right">Precio Venta</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {filteredInventory.map(prod => (
+                    <tr key={prod.id} className="hover:bg-gray-50">
+                      <td className="p-2.5 font-medium text-gray-900">{prod.name}</td>
+                      <td className="p-2.5 text-xs text-gray-600">{prod.category}</td>
+                      <td className="p-2.5 text-center font-bold">{prod.stock}</td>
+                      <td className="p-2.5 text-right">
+                        Bs. {Number(prod.cost || 0).toFixed(2)}
+                      </td>
+                      <td className="p-2.5 text-right font-semibold text-emerald-700">
+                        Bs. {Number(prod.price || 0).toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Modal: Historial de Notas de Compra para Consultar e Imprimir */}
+      {showHistoryModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-xl shadow-2xl max-w-4xl w-full p-6 border border-gray-200 my-8 space-y-4">
+            <div className="flex justify-between items-center border-b pb-3">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900">
+                  Historial de Notas de Compra
+                </h2>
+                <p className="text-xs text-gray-500">
+                  Consulta cualquier nota guardada y ábrela para imprimir
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(false)}
+                className="text-sm font-bold text-gray-600 hover:text-gray-900"
+              >
+                Cerrar
+              </button>
+            </div>
+
+            <input
+              type="text"
+              value={noteSearch}
+              onChange={e => setNoteSearch(e.target.value)}
+              placeholder="Buscar por código de nota, proveedor o producto..."
+              className="w-full p-2.5 border border-gray-300 rounded-lg text-sm"
+            />
+
+            <div className="max-h-[420px] overflow-y-auto border rounded-lg">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-gray-50 border-b text-xs uppercase text-gray-600">
+                    <th className="p-2.5">Nota</th>
+                    <th className="p-2.5">Fecha</th>
+                    <th className="p-2.5">Proveedor</th>
+                    <th className="p-2.5">Ítems</th>
+                    <th className="p-2.5 text-right">Total</th>
+                    <th className="p-2.5 text-center">Acción</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {filteredNotes.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-4 text-center text-gray-500">
+                        No hay notas de compra registradas.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredNotes.map(n => (
+                      <tr key={n.id} className="hover:bg-gray-50">
+                        <td className="p-2.5 font-mono text-xs font-bold">{n.id}</td>
+                        <td className="p-2.5 text-xs text-gray-500">
+                          {new Date(n.createdAt).toLocaleString()}
+                        </td>
+                        <td className="p-2.5 font-medium">{n.supplier}</td>
+                        <td className="p-2.5 text-xs text-gray-600">
+                          {n.items.map(i => `${i.quantity}x ${i.name}`).join(', ')}
+                        </td>
+                        <td className="p-2.5 text-right font-bold">
+                          Bs. {n.totalCost.toFixed(2)}
+                        </td>
+                        <td className="p-2.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowHistoryModal(false);
+                              setActivePurchaseNote(n);
+                            }}
+                            className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-3 py-1 rounded"
+                          >
+                            Ver / Imprimir
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Modal Imprimible: Comprobante Nota de Ingreso de Inventario */}
-      {printedEntryNote && (
+      {/* Modal Imprimible: Nota de Compra */}
+      {activePurchaseNote && (
         <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-white rounded-lg shadow-2xl max-w-2xl w-full p-6 border border-gray-300 my-8">
+          <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full p-6 border border-gray-300 my-8">
             <style>{`
               @media print {
                 body * { visibility: hidden; }
-                #printable-entry-note, #printable-entry-note * { visibility: visible; }
-                #printable-entry-note { position: absolute; left: 0; top: 0; width: 100%; padding: 20px; }
-                .no-print-note { display: none !important; }
+                #printable-purchase-note, #printable-purchase-note * { visibility: visible; }
+                #printable-purchase-note { position: absolute; left: 0; top: 0; width: 100%; padding: 20px; }
+                .no-print-purchase-note { display: none !important; }
               }
             `}</style>
 
-            <div id="printable-entry-note" className="space-y-4 text-gray-900">
+            <div id="printable-purchase-note" className="space-y-4 text-gray-900">
               <div className="flex justify-between items-start border-b-2 border-gray-800 pb-4">
                 <div className="flex items-center gap-3">
-                  {companyInfo.logo_url && (
-                    <img src={companyInfo.logo_url} alt="Logo" className="w-14 h-14 object-contain" />
+                  {companyConfig.logoUrl && (
+                    <img
+                      src={companyConfig.logoUrl}
+                      alt="Logo"
+                      className="w-12 h-12 object-contain"
+                    />
                   )}
                   <div>
-                    <h2 className="text-xl font-extrabold uppercase tracking-wide">{companyInfo.company_name}</h2>
-                    {companyInfo.nit && <p className="text-xs text-gray-600">NIT: {companyInfo.nit}</p>}
-                    <p className="text-xs text-gray-600">{companyInfo.address}</p>
-                    {companyInfo.phone && <p className="text-xs text-gray-600">Tel: {companyInfo.phone}</p>}
+                    <h2 className="text-lg font-extrabold uppercase">
+                      {companyConfig.companyName}
+                    </h2>
+                    {companyConfig.nit && (
+                      <p className="text-xs text-gray-600">NIT: {companyConfig.nit}</p>
+                    )}
+                    {companyConfig.address && (
+                      <p className="text-xs text-gray-600">{companyConfig.address}</p>
+                    )}
+                    {companyConfig.phone && (
+                      <p className="text-xs text-gray-600">Tel: {companyConfig.phone}</p>
+                    )}
                   </div>
                 </div>
+
                 <div className="text-right">
                   <span className="inline-block bg-gray-900 text-white text-xs font-bold px-3 py-1 rounded uppercase">
-                    Nota de Ingreso a Almacén
+                    Nota de Compra
                   </span>
-                  <p className="text-sm font-mono font-extrabold text-emerald-700 mt-1">
-                    {printedEntryNote.note_number}
+                  <p className="text-xs font-mono text-gray-600 mt-1">
+                    Ref: {activePurchaseNote.id}
                   </p>
-                  <p className="text-xs text-gray-500 mt-0.5">{printedEntryNote.date}</p>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {new Date(activePurchaseNote.createdAt).toLocaleString()}
+                  </p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 bg-gray-50 p-3 rounded border border-gray-200 text-xs">
+              <div className="grid grid-cols-2 gap-3 bg-gray-50 p-3 rounded border text-xs">
                 <div>
-                  <p><span className="font-bold">Proveedor / Origen:</span> {printedEntryNote.supplier}</p>
-                  {printedEntryNote.reference && (
-                    <p className="mt-1"><span className="font-bold">Referencia / Doc.:</span> {printedEntryNote.reference}</p>
-                  )}
+                  <span className="font-bold">Proveedor:</span> {activePurchaseNote.supplier}
                 </div>
                 <div>
-                  <p><span className="font-bold">Modalidad:</span> {printedEntryNote.payment_type}</p>
-                  <p className="mt-1"><span className="font-bold">Registrado por:</span> {printedEntryNote.registered_by}</p>
+                  <span className="font-bold">Estado de Pago:</span>{' '}
+                  {activePurchaseNote.paymentStatus}
                 </div>
+                {activePurchaseNote.notes && (
+                  <div className="col-span-2">
+                    <span className="font-bold">Observación:</span> {activePurchaseNote.notes}
+                  </div>
+                )}
               </div>
 
               <table className="w-full text-left border-collapse border border-gray-300 text-xs">
                 <thead>
                   <tr className="bg-gray-100 border-b border-gray-300 font-bold uppercase">
                     <th className="p-2 border-r border-gray-300 text-center">Cant.</th>
-                    <th className="p-2 border-r border-gray-300">Descripción del Equipo / Pieza</th>
-                    <th className="p-2 border-r border-gray-300">Categoría / Estado</th>
-                    {canManageCostAndPrice && (
-                      <>
-                        <th className="p-2 border-r border-gray-300 text-right">Costo Unit.</th>
-                        <th className="p-2 text-right">Subtotal</th>
-                      </>
-                    )}
+                    <th className="p-2 border-r border-gray-300">Producto</th>
+                    <th className="p-2 border-r border-gray-300 text-right">Costo Unit.</th>
+                    <th className="p-2 text-right">Subtotal</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-300">
-                  {printedEntryNote.lines.map((l, idx) => (
-                    <tr key={idx}>
-                      <td className="p-2 border-r border-gray-300 text-center font-bold">{l.quantity}</td>
-                      <td className="p-2 border-r border-gray-300 font-semibold">{l.name}</td>
-                      <td className="p-2 border-r border-gray-300 text-gray-600">{l.category} ({l.condition})</td>
-                      {canManageCostAndPrice && (
-                        <>
-                          <td className="p-2 border-r border-gray-300 text-right">{currency} {l.unit_cost.toFixed(2)}</td>
-                          <td className="p-2 text-right font-semibold">{currency} {l.subtotal.toFixed(2)}</td>
-                        </>
-                      )}
+                  {activePurchaseNote.items.map((it, idx) => (
+                    <tr key={`${it.name}-${idx}`}>
+                      <td className="p-2 border-r border-gray-300 text-center font-bold">
+                        {it.quantity}
+                      </td>
+                      <td className="p-2 border-r border-gray-300">{it.name}</td>
+                      <td className="p-2 border-r border-gray-300 text-right">
+                        Bs. {Number(it.unitCost || 0).toFixed(2)}
+                      </td>
+                      <td className="p-2 text-right font-semibold">
+                        Bs. {Number(it.subtotal || 0).toFixed(2)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
-                  <tr className="bg-gray-100 border-t-2 border-gray-800 font-bold">
-                    <td className="p-2 border-r border-gray-300 text-center">{printedEntryNote.total_units}</td>
-                    <td colSpan={canManageCostAndPrice ? 3 : 2} className="p-2 text-right uppercase">
-                      {canManageCostAndPrice ? 'Total Ingreso Valorizado:' : 'Total Unidades Ingresadas'}
+                  <tr className="bg-gray-50 font-bold">
+                    <td colSpan={3} className="p-2 border-r border-gray-300 text-right">
+                      Pagado:
                     </td>
-                    {canManageCostAndPrice && (
-                      <td className="p-2 text-right text-sm font-extrabold text-emerald-800">
-                        {currency} {printedEntryNote.total_amount.toFixed(2)}
+                    <td className="p-2 text-right text-emerald-700">
+                      Bs. {Number(activePurchaseNote.amountPaid || 0).toFixed(2)}
+                    </td>
+                  </tr>
+                  {activePurchaseNote.pendingBalance > 0 && (
+                    <tr className="bg-amber-50 font-bold">
+                      <td colSpan={3} className="p-2 border-r border-gray-300 text-right">
+                        Saldo Pendiente:
                       </td>
-                    )}
+                      <td className="p-2 text-right text-amber-800">
+                        Bs. {Number(activePurchaseNote.pendingBalance || 0).toFixed(2)}
+                      </td>
+                    </tr>
+                  )}
+                  <tr className="bg-gray-100 border-t-2 border-gray-800 font-extrabold text-sm">
+                    <td colSpan={3} className="p-2 border-r border-gray-300 text-right uppercase">
+                      Total Nota de Compra:
+                    </td>
+                    <td className="p-2 text-right">
+                      Bs. {Number(activePurchaseNote.totalCost || 0).toFixed(2)}
+                    </td>
                   </tr>
                 </tfoot>
               </table>
-
-              <div className="grid grid-cols-2 gap-8 pt-10 text-center text-xs text-gray-600">
-                <div>
-                  <div className="border-t border-gray-500 pt-1 mx-6">Entregado por (Proveedor / Taller)</div>
-                </div>
-                <div>
-                  <div className="border-t border-gray-500 pt-1 mx-6">Recibido Conforme (Almacén / Encargado)</div>
-                </div>
-              </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-4 mt-4 border-t no-print-note">
+            <div className="flex justify-end gap-2 pt-4 mt-4 border-t no-print-purchase-note">
               <button
                 type="button"
                 onClick={() => window.print()}
                 className="bg-gray-900 hover:bg-black text-white px-4 py-2 rounded text-sm font-semibold"
               >
-                Imprimir Nota de Ingreso
+                Imprimir Nota
               </button>
               <button
                 type="button"
-                onClick={() => setPrintedEntryNote(null)}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded text-sm font-semibold"
+                onClick={() => setActivePurchaseNote(null)}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded text-sm font-semibold"
               >
-                Listo / Cerrar
+                Cerrar
               </button>
             </div>
           </div>
         </div>
       )}
     </div>
-  )
+  );
 }
