@@ -14,6 +14,12 @@ interface InventoryItem {
   created_at?: string;
 }
 
+interface SupplierOption {
+  id: string;
+  name: string;
+  nit?: string;
+}
+
 interface PurchaseDraftLine {
   tempId: string;
   itemName: string;
@@ -59,10 +65,12 @@ interface CompanyConfig {
 }
 
 const LOCAL_PURCHASE_NOTES_KEY = 'reutilizanet_purchase_notes_v1';
+const LOCAL_SUPPLIERS_KEY = 'reutilizanet_suppliers_v1';
 
 export default function Inventory() {
   const navigate = useNavigate();
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [suppliersList, setSuppliersList] = useState<SupplierOption[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Todas');
   const [loading, setLoading] = useState(true);
@@ -150,17 +158,43 @@ export default function Inventory() {
     }
   };
 
+  const loadLocalSuppliers = (): SupplierOption[] => {
+    try {
+      const raw = localStorage.getItem(LOCAL_SUPPLIERS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
   const loadInitialData = async () => {
     setLoading(true);
     try {
-      const [invRes, settingsRes, purRes] = await Promise.all([
+      const [invRes, settingsRes, purRes, supRes] = await Promise.all([
         supabase.from('inventory').select('*').order('name', { ascending: true }),
         supabase.from('company_settings').select('*').eq('id', 1).maybeSingle(),
-        supabase.from('purchases').select('*').order('created_at', { ascending: false })
+        supabase.from('purchases').select('*').order('created_at', { ascending: false }),
+        supabase.from('suppliers').select('id, name, nit').order('name', { ascending: true })
       ]);
 
       if (!invRes.error && Array.isArray(invRes.data)) {
         setItems(invRes.data);
+      }
+
+      const localSups = loadLocalSuppliers();
+      if (!supRes.error && Array.isArray(supRes.data)) {
+        const mergedSups = [...supRes.data];
+        localSups.forEach(ls => {
+          if (!mergedSups.some(s => s.name.trim().toLowerCase() === ls.name.trim().toLowerCase())) {
+            mergedSups.push(ls);
+          }
+        });
+        mergedSups.sort((a, b) => a.name.localeCompare(b.name));
+        setSuppliersList(mergedSups);
+      } else {
+        setSuppliersList(localSups);
       }
 
       if (!settingsRes.error && settingsRes.data) {
@@ -544,7 +578,6 @@ export default function Inventory() {
     try {
       let updatedItemsList = [...items];
 
-      // Si estamos corrigiendo una nota existente, primero revertimos los ítems de la versión anterior
       if (isEditing && originalNoteBeforeEdit) {
         for (const oldItem of originalNoteBeforeEdit.items) {
           updatedItemsList = await adjustInventoryStockByDelta(
@@ -709,7 +742,7 @@ export default function Inventory() {
             )}
             <div>
               <h1 className="text-xl font-bold text-gray-900">
-                Inventario y Notas de Compra — {companyConfig.companyName}
+                Productos, Inventario y Notas de Compra — {companyConfig.companyName}
               </h1>
               <p className="text-xs text-gray-500">
                 Carga notas numeradas con número de serie, crea productos nuevos, corrige o elimina notas e imprime en cualquier momento
@@ -723,7 +756,7 @@ export default function Inventory() {
               onClick={() => setShowHistoryModal(true)}
               className="bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg text-sm font-semibold"
             >
-              Historial Notas de Compra ({purchaseNotes.length})
+              Historial Notas ({purchaseNotes.length})
             </button>
             <button
               type="button"
@@ -731,6 +764,20 @@ export default function Inventory() {
               className="bg-slate-600 hover:bg-slate-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
             >
               Inicio
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/suppliers')}
+              className="bg-blue-700 hover:bg-blue-800 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
+              Proveedores
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/clients')}
+              className="bg-cyan-700 hover:bg-cyan-800 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
+              Clientes
             </button>
             <button
               type="button"
@@ -794,7 +841,7 @@ export default function Inventory() {
                   : 'Cargar Nota Completa de Compra / Ingreso'}
               </h2>
               <p className="text-xs text-gray-500">
-                Asigna el N° de Nota de Compra, agrega productos nuevos o existentes y guarda para actualizar el stock
+                Asigna el N° de Nota de Compra, selecciona o escribe el proveedor y agrega productos nuevos o existentes
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -819,7 +866,7 @@ export default function Inventory() {
             </div>
           </div>
 
-          {/* Encabezado de la Nota con N° de Nota de Compra */}
+          {/* Encabezado de la Nota con N° de Nota de Compra y Proveedor vinculado */}
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3 bg-gray-50 p-4 rounded-lg border">
             <div>
               <label className="block text-xs font-bold text-indigo-900 mb-1">
@@ -835,16 +882,33 @@ export default function Inventory() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Proveedor
-              </label>
+              <div className="flex justify-between items-center mb-1">
+                <label className="block text-xs font-semibold text-gray-700">
+                  Proveedor
+                </label>
+                <button
+                  type="button"
+                  onClick={() => navigate('/suppliers')}
+                  className="text-[11px] text-blue-600 hover:underline font-semibold"
+                >
+                  + Gestionar
+                </button>
+              </div>
               <input
                 type="text"
+                list="registered-suppliers-list"
                 value={supplier}
                 onChange={e => setSupplier(e.target.value)}
-                placeholder="Ej. Importadora / Proveedor"
+                placeholder="Selecciona o escribe proveedor"
                 className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
               />
+              <datalist id="registered-suppliers-list">
+                {suppliersList.map(sup => (
+                  <option key={sup.id} value={sup.name}>
+                    {sup.nit ? `NIT: ${sup.nit}` : ''}
+                  </option>
+                ))}
+              </datalist>
             </div>
 
             <div>
@@ -1089,7 +1153,7 @@ export default function Inventory() {
         <div className="bg-white p-6 rounded-xl shadow border border-gray-100">
           <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
             <h2 className="text-lg font-bold text-gray-900">
-              Stock Actual en Inventario ({filteredInventory.length})
+              Catálogo y Stock Actual ({filteredInventory.length})
             </h2>
             <div className="flex flex-wrap gap-2">
               <input
