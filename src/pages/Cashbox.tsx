@@ -1,54 +1,54 @@
-import { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 
-interface Product {
+interface InventoryItem {
   id: string;
   name: string;
-  price: number;
+  category: string;
+  condition: string;
   cost: number;
+  price: number;
   stock: number;
-  sourceTable: 'inventory' | 'products';
-  stockField: 'stock' | 'quantity';
+  serial_number?: string;
 }
 
-interface CartItem extends Product {
-  quantity: number;
-}
-
-interface SaleReceipt {
+interface ClientOption {
   id: string;
+  name: string;
+  nit_ci?: string;
+  phone?: string;
+}
+
+interface SaleDraftItem {
+  tempId: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+  serialNumber?: string;
+}
+
+interface CompletedSaleNote {
+  noteNumber: string;
   createdAt: string;
   clientName: string;
+  clientNitCi?: string;
   paymentMethod: string;
-  items: {
-    id: string;
-    name: string;
-    quantity: number;
-    price: number;
-    subtotal: number;
-  }[];
-  total: number;
   amountPaid: number;
-  changeAmount: number;
+  totalAmount: number;
+  pendingBalance: number;
+  notes?: string;
+  items: SaleDraftItem[];
 }
 
-interface ExpenseRecord {
+interface ExpenseRow {
   id: string;
-  category: 'Salarios' | 'Servicios' | 'Otros' | string;
   description: string;
   amount: number;
-  payment_method: string;
-  created_at: string;
-}
-
-interface OtherIncomeRecord {
-  id: string;
-  category: 'Intereses Bancarios' | 'Rendimientos' | 'Otros Ingresos' | string;
-  description: string;
-  amount: number;
-  payment_method: string;
-  created_at: string;
+  category?: string;
+  created_at?: string;
 }
 
 interface CompanyConfig {
@@ -57,51 +57,49 @@ interface CompanyConfig {
   address: string;
   phone: string;
   logoUrl: string;
-  qrUrl: string;
-  bankName: string;
-  accountNumber: string;
-  accountHolder: string;
-  warrantyNotes: string;
+  currency: string;
+  qrCodeUrl: string;
+  bankDetails: string;
 }
 
-type UserRole = 'administrador' | 'vendedor' | 'contabilidad' | 'técnico' | 'tecnico' | string;
-
-const LOCAL_EXPENSES_KEY = 'reutilizanet_cashbox_expenses';
-const LOCAL_OTHER_INCOMES_KEY = 'reutilizanet_cashbox_other_incomes';
+const LOCAL_CLIENTS_KEY = 'reutilizanet_clients_v1';
+const LOCAL_SALES_NOTES_KEY = 'reutilizanet_sales_notes_v1';
 
 export default function Cashbox() {
   const navigate = useNavigate();
-  const [products, setProducts] = useState<Product[]>([]);
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('efectivo');
-  const [amountPaid, setAmountPaid] = useState('');
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [clientsList, setClientsList] = useState<ClientOption[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRow[]>([]);
+  const [salesNotes, setSalesNotes] = useState<CompletedSaleNote[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [statusBanner, setStatusBanner] = useState('');
+
+  // Datos de la Nota de Venta
+  const [saleNoteNumber, setSaleNoteNumber] = useState('NV-0001');
   const [clientName, setClientName] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [successBanner, setSuccessBanner] = useState('');
-  const [receipt, setReceipt] = useState<SaleReceipt | null>(null);
-  const [lastReceipt, setLastReceipt] = useState<SaleReceipt | null>(null);
-  const [totalSalesIncome, setTotalSalesIncome] = useState<number>(0);
-  const [sessionIncome, setSessionIncome] = useState<number>(0);
-  const [userRole, setUserRole] = useState<UserRole>('administrador');
+  const [clientNitCi, setClientNitCi] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('Efectivo');
+  const [paymentCondition, setPaymentCondition] = useState<'Contado' | 'Crédito Pendiente'>('Contado');
+  const [amountPaidInput, setAmountPaidInput] = useState('');
+  const [saleNotesText, setSaleNotesText] = useState('');
 
-  // Estados para Egresos / Pagos (Salarios, Servicios y Otros)
-  const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
-  const [expenseCategory, setExpenseCategory] = useState<'Salarios' | 'Servicios' | 'Otros'>('Salarios');
-  const [expenseDescription, setExpenseDescription] = useState('');
+  // Selección de producto para agregar a la nota de venta
+  const [selectedProductId, setSelectedProductId] = useState('');
+  const [saleQty, setSaleQty] = useState('1');
+  const [saleUnitPrice, setSaleUnitPrice] = useState('');
+  const [saleSerialNumber, setSaleSerialNumber] = useState('');
+  const [draftItems, setDraftItems] = useState<SaleDraftItem[]>([]);
+
+  // Registro rápido de gasto
+  const [expenseDesc, setExpenseDesc] = useState('');
   const [expenseAmount, setExpenseAmount] = useState('');
-  const [expensePaymentMethod, setExpensePaymentMethod] = useState('efectivo');
-  const [expenseLoading, setExpenseLoading] = useState(false);
+  const [expenseCategory, setExpenseCategory] = useState('Operativo');
 
-  // Estados para Ingresos Varios (Intereses bancarios por capital guardado, rendimientos, otros)
-  const [otherIncomes, setOtherIncomes] = useState<OtherIncomeRecord[]>([]);
-  const [otherIncomeCategory, setOtherIncomeCategory] = useState<
-    'Intereses Bancarios' | 'Rendimientos' | 'Otros Ingresos'
-  >('Intereses Bancarios');
-  const [otherIncomeDescription, setOtherIncomeDescription] = useState('');
-  const [otherIncomeAmount, setOtherIncomeAmount] = useState('');
-  const [otherIncomePaymentMethod, setOtherIncomePaymentMethod] = useState('transferencia');
-  const [otherIncomeLoading, setOtherIncomeLoading] = useState(false);
+  // Vista imprimible de nota de venta
+  const [activeSaleNote, setActiveSaleNote] = useState<CompletedSaleNote | null>(null);
+  const [showSalesHistory, setShowSalesHistory] = useState(false);
+  const [saleHistorySearch, setSaleHistorySearch] = useState('');
 
   const [companyConfig, setCompanyConfig] = useState<CompanyConfig>({
     companyName: 'ReutilizaNet',
@@ -109,105 +107,32 @@ export default function Cashbox() {
     address: 'La Paz - Bolivia',
     phone: '',
     logoUrl: '',
-    qrUrl: '',
-    bankName: '',
-    accountNumber: '',
-    accountHolder: '',
-    warrantyNotes: ''
+    currency: 'Bs.',
+    qrCodeUrl: '',
+    bankDetails: ''
   });
 
   useEffect(() => {
-    fetchUserRole();
-    fetchProducts();
-    fetchSalesIncome();
-    fetchExpenses();
-    fetchOtherIncomes();
-    fetchCompanyConfig();
+    loadInitialData();
   }, []);
 
-  const fetchUserRole = async () => {
-    try {
-      const { data: authData } = await supabase.auth.getUser();
-      const user = authData?.user;
-      if (!user) return;
-
-      const metaRole =
-        user.user_metadata?.role ||
-        user.app_metadata?.role ||
-        '';
-
-      if (metaRole) {
-        setUserRole(String(metaRole).toLowerCase());
-        return;
+  const computeNextSaleNumber = (notesList: CompletedSaleNote[]): string => {
+    let maxNum = 0;
+    notesList.forEach(n => {
+      const match = String(n.noteNumber || '').match(/(\d+)/g);
+      if (match && match.length > 0) {
+        const lastDigits = parseInt(match[match.length - 1], 10);
+        if (!isNaN(lastDigits) && lastDigits < 1000000 && lastDigits > maxNum) {
+          maxNum = lastDigits;
+        }
       }
-
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .maybeSingle();
-
-      if (profile?.role) {
-        setUserRole(String(profile.role).toLowerCase());
-      }
-    } catch {
-      // Si no existe tabla profiles o metadata, mantiene acceso por defecto
-    }
+    });
+    return `NV-${String(maxNum + 1).padStart(4, '0')}`;
   };
 
-  const normalizedRole = userRole.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const isAdmin = normalizedRole === 'administrador' || normalizedRole === 'admin';
-  const canViewReports = isAdmin || normalizedRole === 'contabilidad';
-  const canViewInventory = normalizedRole !== 'contabilidad';
-
-  const fetchCompanyConfig = async () => {
-    const { data, error } = await supabase
-      .from('company_settings')
-      .select('*')
-      .eq('id', 1)
-      .maybeSingle();
-
-    if (!error && data) {
-      const row: any = data;
-      const qrCandidate =
-        row.qr_url ||
-        row.qr_image_url ||
-        row.qr_code_url ||
-        row.qr_image ||
-        row.payment_qr_url ||
-        '';
-
-      setCompanyConfig({
-        companyName: row.company_name || 'ReutilizaNet',
-        nit: row.nit || '',
-        address: row.address || 'La Paz - Bolivia',
-        phone: row.phone || '',
-        logoUrl: row.logo_url || '',
-        qrUrl: String(qrCandidate || ''),
-        bankName: row.bank_name || '',
-        accountNumber: row.account_number || '',
-        accountHolder: row.account_holder || '',
-        warrantyNotes: row.warranty_notes || ''
-      });
-    }
-  };
-
-  const fetchSalesIncome = async () => {
-    const { data, error } = await supabase
-      .from('sales')
-      .select('total, total_amount, amount_paid');
-    if (!error && Array.isArray(data)) {
-      const sum = data.reduce((acc, row: any) => {
-        const val = Number(row?.amount_paid ?? row?.total_amount ?? row?.total ?? 0);
-        return acc + (isNaN(val) ? 0 : val);
-      }, 0);
-      setTotalSalesIncome(sum);
-    }
-  };
-
-  const loadLocalExpenses = (): ExpenseRecord[] => {
+  const loadLocalClients = (): ClientOption[] => {
     try {
-      const raw = localStorage.getItem(LOCAL_EXPENSES_KEY);
+      const raw = localStorage.getItem(LOCAL_CLIENTS_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
@@ -216,1204 +141,871 @@ export default function Cashbox() {
     }
   };
 
-  const saveLocalExpenses = (list: ExpenseRecord[]) => {
+  const loadLocalSalesNotes = (): CompletedSaleNote[] => {
     try {
-      localStorage.setItem(LOCAL_EXPENSES_KEY, JSON.stringify(list));
+      const raw = localStorage.getItem(LOCAL_SALES_NOTES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
-      // Ignorar errores de cuota de almacenamiento
+      return [];
     }
   };
 
-  const fetchExpenses = async () => {
-    const { data, error } = await supabase
-      .from('expenses')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (!error && Array.isArray(data)) {
-      const mapped: ExpenseRecord[] = data.map((row: any) => ({
-        id: String(row.id),
-        category: row.category || row.type || 'Otros',
-        description: row.description || row.concept || row.detail || 'Pago registrado',
-        amount: Number(row.amount ?? row.total ?? 0) || 0,
-        payment_method: row.payment_method || 'efectivo',
-        created_at: row.created_at || new Date().toISOString()
-      }));
-      setExpenses(mapped);
-      saveLocalExpenses(mapped);
-      return;
+  const saveLocalSalesNotes = (notes: CompletedSaleNote[]) => {
+    try {
+      localStorage.setItem(LOCAL_SALES_NOTES_KEY, JSON.stringify(notes));
+    } catch {
+      // Ignorar error de almacenamiento
     }
-
-    setExpenses(loadLocalExpenses());
   };
 
-  const handleRegisterExpense = async (e: React.FormEvent) => {
+  const loadInitialData = async () => {
+    setLoading(true);
+    try {
+      const [invRes, cliRes, expRes, settingsRes] = await Promise.all([
+        supabase.from('inventory').select('*').order('name', { ascending: true }),
+        supabase.from('clients').select('id, name, nit_ci, phone').order('name', { ascending: true }),
+        supabase.from('expenses').select('*').order('created_at', { ascending: false }),
+        supabase.from('company_settings').select('*').eq('id', 1).maybeSingle()
+      ]);
+
+      if (!invRes.error && Array.isArray(invRes.data)) {
+        setItems(invRes.data);
+      }
+
+      const localClients = loadLocalClients();
+      if (!cliRes.error && Array.isArray(cliRes.data)) {
+        const mergedClients = [...cliRes.data];
+        localClients.forEach(lc => {
+          if (!mergedClients.some(c => c.name.trim().toLowerCase() === lc.name.trim().toLowerCase())) {
+            mergedClients.push(lc);
+          }
+        });
+        mergedClients.sort((a, b) => a.name.localeCompare(b.name));
+        setClientsList(mergedClients);
+      } else {
+        setClientsList(localClients);
+      }
+
+      if (!expRes.error && Array.isArray(expRes.data)) {
+        setExpenses(expRes.data);
+      }
+
+      if (!settingsRes.error && settingsRes.data) {
+        const s: any = settingsRes.data;
+        setCompanyConfig({
+          companyName: s.company_name || 'ReutilizaNet',
+          nit: s.nit || '',
+          address: s.address || 'La Paz - Bolivia',
+          phone: s.phone || '',
+          logoUrl: s.logo_url || '',
+          currency: s.currency || 'Bs.',
+          qrCodeUrl: s.qr_code_url || '',
+          bankDetails: s.bank_details || ''
+        });
+      }
+
+      const localSales = loadLocalSalesNotes();
+      setSalesNotes(localSales);
+      setSaleNoteNumber(computeNextSaleNumber(localSales));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSelectClientName = (val: string) => {
+    setClientName(val);
+    const matched = clientsList.find(
+      c => c.name.trim().toLowerCase() === val.trim().toLowerCase()
+    );
+    if (matched && matched.nit_ci) {
+      setClientNitCi(matched.nit_ci);
+    }
+  };
+
+  const handleSelectProduct = (prodId: string) => {
+    setSelectedProductId(prodId);
+    const found = items.find(i => String(i.id) === String(prodId));
+    if (found) {
+      setSaleUnitPrice(String(found.price ?? ''));
+      setSaleSerialNumber(found.serial_number || '');
+    } else {
+      setSaleUnitPrice('');
+      setSaleSerialNumber('');
+    }
+  };
+
+  const handleAddDraftItem = (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmount = Number(expenseAmount);
-    if (!expenseDescription.trim()) {
-      alert('Ingresa una descripción o nombre del beneficiario.');
-      return;
-    }
-    if (isNaN(numericAmount) || numericAmount <= 0) {
-      alert('Ingresa un monto válido mayor a 0.');
+    const found = items.find(i => String(i.id) === String(selectedProductId));
+    if (!found) {
+      alert('Selecciona un producto del inventario.');
       return;
     }
 
-    setExpenseLoading(true);
+    const qty = Math.max(1, Number(saleQty) || 0);
+    const currentInDraft = draftItems
+      .filter(d => d.productId === found.id)
+      .reduce((acc, d) => acc + d.quantity, 0);
+
+    if (qty + currentInDraft > Number(found.stock || 0)) {
+      alert(`Stock insuficiente para "${found.name}". Disponible: ${found.stock}.`);
+      return;
+    }
+
+    const unitPrice = saleUnitPrice !== '' ? Number(saleUnitPrice) : Number(found.price || 0);
+    if (isNaN(unitPrice) || unitPrice < 0) {
+      alert('Ingresa un precio unitario válido.');
+      return;
+    }
+
+    const newEntry: SaleDraftItem = {
+      tempId: `sale-line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      productId: found.id,
+      productName: found.name,
+      quantity: qty,
+      unitPrice,
+      subtotal: Number((qty * unitPrice).toFixed(2)),
+      serialNumber: saleSerialNumber.trim() || found.serial_number || ''
+    };
+
+    setDraftItems(prev => [...prev, newEntry]);
+    setSelectedProductId('');
+    setSaleQty('1');
+    setSaleUnitPrice('');
+    setSaleSerialNumber('');
+  };
+
+  const totalSaleAmount = draftItems.reduce((sum, item) => sum + item.subtotal, 0);
+
+  const computedPaid = (() => {
+    if (paymentCondition === 'Crédito Pendiente') {
+      const parsed = Number(amountPaidInput);
+      return isNaN(parsed) ? 0 : Math.min(totalSaleAmount, Math.max(0, parsed));
+    }
+    return totalSaleAmount;
+  })();
+
+  const computedPending = Math.max(0, Number((totalSaleAmount - computedPaid).toFixed(2)));
+
+  const handleRegisterSale = async () => {
+    if (draftItems.length === 0) {
+      alert('Agrega al menos un producto a la nota de venta.');
+      return;
+    }
+
+    setSaving(true);
+    setStatusBanner('');
+    const cleanNoteNum = saleNoteNumber.trim() || computeNextSaleNumber(salesNotes);
+    const cleanClient = clientName.trim() || 'Cliente General';
     const nowIso = new Date().toISOString();
-    const cleanDescription = expenseDescription.trim();
 
     try {
-      const payload = {
-        category: expenseCategory,
-        description: cleanDescription,
-        amount: Number(numericAmount.toFixed(2)),
-        payment_method: expensePaymentMethod,
-        created_at: nowIso
+      const updatedInv = [...items];
+
+      for (const line of draftItems) {
+        const idx = updatedInv.findIndex(i => String(i.id) === String(line.productId));
+        if (idx >= 0) {
+          const currentStock = Number(updatedInv[idx].stock || 0);
+          const nextStock = Math.max(0, currentStock - line.quantity);
+
+          await supabase
+            .from('inventory')
+            .update({ stock: nextStock })
+            .eq('id', updatedInv[idx].id);
+
+          updatedInv[idx] = { ...updatedInv[idx], stock: nextStock };
+        }
+
+        const methodLabel =
+          paymentCondition === 'Crédito Pendiente'
+            ? `${paymentMethod} (Crédito — Pagado: ${computedPaid.toFixed(2)} / Saldo: ${computedPending.toFixed(2)})`
+            : paymentMethod;
+
+        await supabase.from('sales').insert([
+          {
+            product_id: line.productId,
+            product_name: line.productName,
+            quantity: line.quantity,
+            unit_price: line.unitPrice,
+            total_amount: line.subtotal,
+            customer: cleanClient,
+            payment_method: methodLabel,
+            created_at: nowIso
+          }
+        ]);
+      }
+
+      setItems(updatedInv);
+
+      const completedNote: CompletedSaleNote = {
+        noteNumber: cleanNoteNum,
+        createdAt: nowIso,
+        clientName: cleanClient,
+        clientNitCi: clientNitCi.trim(),
+        paymentMethod,
+        amountPaid: computedPaid,
+        totalAmount: Number(totalSaleAmount.toFixed(2)),
+        pendingBalance: computedPending,
+        notes: saleNotesText.trim(),
+        items: draftItems
       };
 
+      const nextNotes = [completedNote, ...salesNotes];
+      setSalesNotes(nextNotes);
+      saveLocalSalesNotes(nextNotes);
+      setActiveSaleNote(completedNote);
+
+      setStatusBanner(`Nota de venta ${cleanNoteNum} registrada y stock descontado.`);
+      setDraftItems([]);
+      setClientName('');
+      setClientNitCi('');
+      setAmountPaidInput('');
+      setSaleNotesText('');
+      setPaymentCondition('Contado');
+      setSaleNoteNumber(computeNextSaleNumber(nextNotes));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amountNum = Number(expenseAmount);
+    if (!expenseDesc.trim() || isNaN(amountNum) || amountNum <= 0) {
+      alert('Ingresa una descripción y un monto válido para el gasto.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const nowIso = new Date().toISOString();
       const { data, error } = await supabase
         .from('expenses')
-        .insert([payload])
+        .insert([
+          {
+            description: expenseDesc.trim(),
+            amount: amountNum,
+            category: expenseCategory,
+            created_at: nowIso
+          }
+        ])
         .select()
         .maybeSingle();
 
-      const newRecord: ExpenseRecord = {
-        id: data?.id ? String(data.id) : `exp-${Date.now()}`,
+      const row: ExpenseRow = data || {
+        id: `exp-${Date.now()}`,
+        description: expenseDesc.trim(),
+        amount: amountNum,
         category: expenseCategory,
-        description: cleanDescription,
-        amount: Number(numericAmount.toFixed(2)),
-        payment_method: expensePaymentMethod,
-        created_at: data?.created_at || nowIso
-      };
-
-      if (error) {
-        const updatedLocal = [newRecord, ...expenses];
-        setExpenses(updatedLocal);
-        saveLocalExpenses(updatedLocal);
-        setSuccessBanner(
-          `Egreso registrado en sesión (${expenseCategory}: Bs. ${numericAmount.toFixed(2)}).`
-        );
-      } else {
-        await fetchExpenses();
-        setSuccessBanner(
-          `Egreso registrado correctamente (${expenseCategory}: Bs. ${numericAmount.toFixed(2)}).`
-        );
-      }
-
-      setExpenseDescription('');
-      setExpenseAmount('');
-    } finally {
-      setExpenseLoading(false);
-    }
-  };
-
-  const handleDeleteExpense = async (id: string) => {
-    if (!window.confirm('¿Eliminar este registro de egreso?')) return;
-
-    await supabase.from('expenses').delete().eq('id', id);
-    const updated = expenses.filter(item => item.id !== id);
-    setExpenses(updated);
-    saveLocalExpenses(updated);
-  };
-
-  const loadLocalOtherIncomes = (): OtherIncomeRecord[] => {
-    try {
-      const raw = localStorage.getItem(LOCAL_OTHER_INCOMES_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  };
-
-  const saveLocalOtherIncomes = (list: OtherIncomeRecord[]) => {
-    try {
-      localStorage.setItem(LOCAL_OTHER_INCOMES_KEY, JSON.stringify(list));
-    } catch {
-      // Ignorar errores de cuota de almacenamiento
-    }
-  };
-
-  const fetchOtherIncomes = async () => {
-    const { data, error } = await supabase
-      .from('other_incomes')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (!error && Array.isArray(data)) {
-      const mapped: OtherIncomeRecord[] = data.map((row: any) => ({
-        id: String(row.id),
-        category: row.category || row.type || 'Intereses Bancarios',
-        description: row.description || row.concept || row.detail || 'Ingreso vario',
-        amount: Number(row.amount ?? row.total ?? 0) || 0,
-        payment_method: row.payment_method || 'transferencia',
-        created_at: row.created_at || new Date().toISOString()
-      }));
-      setOtherIncomes(mapped);
-      saveLocalOtherIncomes(mapped);
-      return;
-    }
-
-    setOtherIncomes(loadLocalOtherIncomes());
-  };
-
-  const handleRegisterOtherIncome = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const numericAmount = Number(otherIncomeAmount);
-    if (!otherIncomeDescription.trim()) {
-      alert('Ingresa una descripción (ej. Intereses por capital en cuenta bancaria).');
-      return;
-    }
-    if (isNaN(numericAmount) || numericAmount <= 0) {
-      alert('Ingresa un monto válido mayor a 0.');
-      return;
-    }
-
-    setOtherIncomeLoading(true);
-    const nowIso = new Date().toISOString();
-    const cleanDescription = otherIncomeDescription.trim();
-
-    try {
-      const payload = {
-        category: otherIncomeCategory,
-        description: cleanDescription,
-        amount: Number(numericAmount.toFixed(2)),
-        payment_method: otherIncomePaymentMethod,
         created_at: nowIso
       };
 
-      const { data, error } = await supabase
-        .from('other_incomes')
-        .insert([payload])
-        .select()
-        .maybeSingle();
-
-      const newRecord: OtherIncomeRecord = {
-        id: data?.id ? String(data.id) : `inc-${Date.now()}`,
-        category: otherIncomeCategory,
-        description: cleanDescription,
-        amount: Number(numericAmount.toFixed(2)),
-        payment_method: otherIncomePaymentMethod,
-        created_at: data?.created_at || nowIso
-      };
-
-      if (error) {
-        const updatedLocal = [newRecord, ...otherIncomes];
-        setOtherIncomes(updatedLocal);
-        saveLocalOtherIncomes(updatedLocal);
-        setSuccessBanner(
-          `Ingreso vario registrado en sesión (${otherIncomeCategory}: + Bs. ${numericAmount.toFixed(2)}).`
-        );
-      } else {
-        await fetchOtherIncomes();
-        setSuccessBanner(
-          `Ingreso vario registrado correctamente (${otherIncomeCategory}: + Bs. ${numericAmount.toFixed(2)}).`
-        );
+      if (!error || !data) {
+        setExpenses(prev => [row, ...prev]);
       }
-
-      setOtherIncomeDescription('');
-      setOtherIncomeAmount('');
+      setExpenseDesc('');
+      setExpenseAmount('');
+      setStatusBanner('Gasto registrado en caja.');
     } finally {
-      setOtherIncomeLoading(false);
+      setSaving(false);
     }
   };
 
-  const handleDeleteOtherIncome = async (id: string) => {
-    if (!window.confirm('¿Eliminar este registro de ingreso vario?')) return;
+  const totalExpenses = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const totalSalesFromNotes = salesNotes.reduce((sum, n) => sum + (Number(n.totalAmount) || 0), 0);
 
-    await supabase.from('other_incomes').delete().eq('id', id);
-    const updated = otherIncomes.filter(item => item.id !== id);
-    setOtherIncomes(updated);
-    saveLocalOtherIncomes(updated);
-  };
-
-  const mapRowsToProducts = (
-    rows: any[],
-    sourceTable: 'inventory' | 'products'
-  ): Product[] =>
-    rows.map((item: any) => {
-      const hasStockCol = Object.prototype.hasOwnProperty.call(item, 'stock');
-      const stockField: 'stock' | 'quantity' = hasStockCol ? 'stock' : 'quantity';
-      const rawStock = hasStockCol ? item.stock : item.quantity;
-      return {
-        id: String(item.id),
-        name: item.name || item.item_name || 'Producto',
-        price: Number(item.price ?? item.sale_price ?? 0) || 0,
-        cost: Number(item.cost ?? item.unit_cost ?? 0) || 0,
-        stock: Number(rawStock ?? 0) || 0,
-        sourceTable,
-        stockField
-      };
-    });
-
-  const fetchProducts = async () => {
-    const invRes = await supabase.from('inventory').select('*');
-    if (!invRes.error && Array.isArray(invRes.data)) {
-      setProducts(mapRowsToProducts(invRes.data, 'inventory'));
-      return;
-    }
-
-    const prodRes = await supabase.from('products').select('*');
-    if (!prodRes.error && Array.isArray(prodRes.data)) {
-      setProducts(mapRowsToProducts(prodRes.data, 'products'));
-    }
-  };
-
-  const getCartQuantity = (productId: string) => {
-    const found = cart.find(item => item.id === productId);
-    return found ? found.quantity : 0;
-  };
-
-  const addToCart = (product: Product) => {
-    setCart(prev => {
-      const existing = prev.find(item => item.id === product.id);
-      const currentQty = existing ? existing.quantity : 0;
-      if (currentQty + 1 > product.stock) {
-        alert('No hay suficiente stock disponible para este producto.');
-        return prev;
-      }
-      if (existing) {
-        return prev.map(item =>
-          item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item
-        );
-      }
-      return [...prev, { ...product, quantity: 1 }];
-    });
-  };
-
-  const removeFromCart = (id: string) => {
-    setCart(prev => prev.filter(item => item.id !== id));
-  };
+  const filteredSalesHistory = salesNotes.filter(n => {
+    if (!saleHistorySearch.trim()) return true;
+    const q = saleHistorySearch.toLowerCase();
+    return (
+      n.noteNumber.toLowerCase().includes(q) ||
+      n.clientName.toLowerCase().includes(q) ||
+      n.items.some(i => i.productName.toLowerCase().includes(q))
+    );
+  });
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
     navigate('/login');
   };
 
-  const totalAmount = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const totalOtherIncomes = otherIncomes.reduce(
-    (sum, item) => sum + (Number(item.amount) || 0),
-    0
-  );
-  const totalAllIncomes = totalSalesIncome + totalOtherIncomes;
-  const totalExpenses = expenses.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-  const netBalance = totalAllIncomes - totalExpenses;
-
-  const numericAmountPaid =
-    paymentMethod === 'efectivo'
-      ? Number(amountPaid) || 0
-      : Number(amountPaid) || totalAmount;
-  const changeAmount =
-    paymentMethod === 'efectivo' ? Math.max(0, numericAmountPaid - totalAmount) : 0;
-
-  const formatPaymentMethodLabel = (method: string) => {
-    const m = String(method || '').toLowerCase();
-    if (m === 'efectivo') return 'Efectivo';
-    if (m === 'qr') return 'Pago QR';
-    if (m === 'transferencia') return 'Transferencia';
-    return method || 'Efectivo';
-  };
-
-  const isQrOrTransfer = (method?: string) => {
-    const m = String(method || '').toLowerCase();
-    return m === 'qr' || m === 'transferencia';
-  };
-
-  const decrementItemStockInDb = async (
-    item: CartItem,
-    fallbackProduct?: Product
-  ): Promise<{ ok: boolean; reason?: string }> => {
-    const currentStock = Number(fallbackProduct?.stock ?? item.stock ?? 0);
-    const qtyToSubtract = Number(item.quantity || 0);
-    const nextStock = Math.max(0, currentStock - qtyToSubtract);
-    const targetTable = item.sourceTable || fallbackProduct?.sourceTable || 'inventory';
-    const targetField = item.stockField || fallbackProduct?.stockField || 'stock';
-
-    const { data: updatedRows, error: updErr } = await supabase
-      .from(targetTable)
-      .update({ [targetField]: nextStock })
-      .eq('id', item.id)
-      .select();
-
-    if (!updErr && Array.isArray(updatedRows) && updatedRows.length > 0) {
-      return { ok: true };
-    }
-
-    const altField = targetField === 'stock' ? 'quantity' : 'stock';
-    const { data: altRows, error: altErr } = await supabase
-      .from(targetTable)
-      .update({ [altField]: nextStock })
-      .eq('id', item.id)
-      .select();
-
-    if (!altErr && Array.isArray(altRows) && altRows.length > 0) {
-      return { ok: true };
-    }
-
-    if (updErr || altErr) {
-      return {
-        ok: false,
-        reason: (updErr || altErr)?.message || 'Error al actualizar stock'
-      };
-    }
-
-    return {
-      ok: false,
-      reason: `0 filas actualizadas en "${targetTable}" (id=${item.id}). Revisa política RLS UPDATE en Supabase.`
-    };
-  };
-
-  const handleProcessSale = async () => {
-    if (cart.length === 0) {
-      alert('El carrito está vacío.');
-      return;
-    }
-
-    if (paymentMethod === 'efectivo' && numericAmountPaid < totalAmount) {
-      alert('El monto recibido es menor al total de la venta.');
-      return;
-    }
-
-    setLoading(true);
-    setSuccessBanner('');
-    try {
-      const snapshotItems = cart.map(item => ({
-        ...item,
-        price: Number(item.price) || 0,
-        cost: Number(item.cost) || 0,
-        subtotal: (Number(item.price) || 0) * item.quantity
-      }));
-      const snapshotClient = clientName.trim() || 'Cliente General';
-      const snapshotPayment = paymentMethod;
-      const snapshotTotal = Number(totalAmount.toFixed(2));
-      const snapshotPaid = Number(numericAmountPaid.toFixed(2));
-      const snapshotChange = Number(changeAmount.toFixed(2));
-      const totalUnits = snapshotItems.reduce((acc, i) => acc + i.quantity, 0);
-      const weightedUnitCost =
-        totalUnits > 0
-          ? Number(
-              (
-                snapshotItems.reduce((acc, i) => acc + i.cost * i.quantity, 0) / totalUnits
-              ).toFixed(2)
-            )
-          : 0;
-      const nowIso = new Date().toISOString();
-      const saleGroupId = `sale-${Date.now()}`;
-
-      const productSummary = snapshotItems
-        .map(i => `${i.quantity}x ${i.name}`)
-        .join(', ');
-
-      let saleData: any = null;
-      let dbWarning = '';
-
-      const fullPayload: any = {
-        product_name: productSummary,
-        quantity: totalUnits,
-        unit_cost: weightedUnitCost,
-        total: snapshotTotal,
-        total_amount: snapshotTotal,
-        amount_paid: snapshotPaid,
-        change_amount: snapshotChange,
-        payment_method: snapshotPayment,
-        client_name: snapshotClient,
-        customer: snapshotClient,
-        sale_group_id: saleGroupId,
-        created_at: nowIso
-      };
-
-      const res1 = await supabase
-        .from('sales')
-        .insert([fullPayload])
-        .select()
-        .maybeSingle();
-
-      if (!res1.error) {
-        saleData = res1.data;
-      } else {
-        const fallbackPayload: any = {
-          product_name: productSummary,
-          quantity: totalUnits,
-          unit_cost: weightedUnitCost,
-          total_amount: snapshotTotal,
-          amount_paid: snapshotPaid,
-          change_amount: snapshotChange,
-          payment_method: snapshotPayment,
-          client_name: snapshotClient,
-          customer: snapshotClient,
-          sale_group_id: saleGroupId,
-          created_at: nowIso
-        };
-        const res2 = await supabase
-          .from('sales')
-          .insert([fallbackPayload])
-          .select()
-          .maybeSingle();
-        if (!res2.error) {
-          saleData = res2.data;
-        } else {
-          dbWarning =
-            res2.error.message ||
-            res1.error.message ||
-            'Error al guardar venta en Supabase';
-        }
-      }
-
-      const stockErrors: string[] = [];
-      const nextStockById: Record<string, number> = {};
-
-      for (const item of snapshotItems) {
-        const currentProduct = products.find(p => p.id === item.id);
-        const currentStock = Number(currentProduct?.stock ?? item.stock ?? 0);
-        const expectedNextStock = Math.max(0, currentStock - Number(item.quantity || 0));
-        nextStockById[item.id] = expectedNextStock;
-
-        const decRes = await decrementItemStockInDb(item, currentProduct);
-        if (!decRes.ok) {
-          stockErrors.push(`${item.name}: ${decRes.reason || 'no se pudo descontar'}`);
-        }
-      }
-
-      setProducts(prev =>
-        prev.map(p =>
-          Object.prototype.hasOwnProperty.call(nextStockById, p.id)
-            ? { ...p, stock: nextStockById[p.id] }
-            : p
-        )
-      );
-
-      if (stockErrors.length > 0 && !dbWarning) {
-        dbWarning = `Venta registrada, pero revisa el descuento de stock (${stockErrors.join(' | ')})`;
-      }
-
-      const generatedReceipt: SaleReceipt = {
-        id: saleData?.id ? String(saleData.id) : saleGroupId,
-        createdAt: saleData?.created_at || nowIso,
-        clientName: snapshotClient,
-        paymentMethod: snapshotPayment,
-        items: snapshotItems.map(({ id, name, quantity, price, subtotal }) => ({
-          id,
-          name,
-          quantity,
-          price,
-          subtotal
-        })),
-        total: snapshotTotal,
-        amountPaid: snapshotPaid,
-        changeAmount: snapshotChange
-      };
-
-      const incomeAdded = snapshotPayment === 'efectivo' ? snapshotTotal : snapshotPaid;
-      setSessionIncome(prev => Number((prev + incomeAdded).toFixed(2)));
-      setTotalSalesIncome(prev => Number((prev + incomeAdded).toFixed(2)));
-
-      setSuccessBanner('¡Venta procesada con éxito!');
-      setReceipt(generatedReceipt);
-      setLastReceipt(generatedReceipt);
-
-      setCart([]);
-      setAmountPaid('');
-      setClientName('');
-      await Promise.all([fetchProducts(), fetchSalesIncome()]);
-
-      if (dbWarning) {
-        alert(`Aviso: ${dbWarning}`);
-      }
-    } catch (err: any) {
-      console.error('Error al procesar la venta:', err);
-      alert(`Error al procesar la venta: ${err.message || 'Error desconocido'}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const filteredProducts = products.filter(p =>
-    p.name.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
   return (
-    <div className="space-y-6 max-w-7xl mx-auto p-4">
-      <div className="flex flex-wrap justify-between items-center bg-white p-4 rounded-xl shadow border border-gray-100 gap-4">
-        <div className="flex items-center gap-3">
-          {companyConfig.logoUrl && (
-            <img
-              src={companyConfig.logoUrl}
-              alt="Logo"
-              className="w-11 h-11 object-contain rounded"
-            />
-          )}
-          <div>
-            <h1 className="text-xl font-bold text-gray-900">
-              Módulo de Caja y Ventas — {companyConfig.companyName}
-            </h1>
-            <p className="text-xs text-gray-500">
-              Cobros en Bs., control de stock, ingresos varios, egresos y notas de venta
-            </p>
+    <div className="min-h-screen bg-gray-100 p-4 md:p-6">
+      <div className="max-w-7xl mx-auto space-y-6">
+        {/* Encabezado */}
+        <div className="flex flex-wrap justify-between items-center bg-white p-4 rounded-xl shadow gap-4">
+          <div className="flex items-center gap-3">
+            {companyConfig.logoUrl && (
+              <img
+                src={companyConfig.logoUrl}
+                alt="Logo"
+                className="w-11 h-11 object-contain rounded"
+              />
+            )}
+            <div>
+              <h1 className="text-xl font-bold text-gray-900">
+                Caja y Ventas — {companyConfig.companyName}
+              </h1>
+              <p className="text-xs text-gray-500">
+                Emite notas de venta conectadas a clientes e inventario, controla gastos e imprime comprobantes
+              </p>
+            </div>
           </div>
-        </div>
 
-        <nav className="flex flex-wrap items-center gap-2">
-          {canViewInventory && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setShowSalesHistory(true)}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg text-sm font-semibold"
+            >
+              Notas de Venta ({salesNotes.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="bg-slate-600 hover:bg-slate-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
+              Inicio
+            </button>
             <button
               type="button"
               onClick={() => navigate('/inventory')}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
+              className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
             >
-              + Nota de Ingreso
+              Productos / Inventario
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="bg-slate-600 hover:bg-slate-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
-          >
-            Inicio
-          </button>
-          {canViewInventory && (
             <button
               type="button"
-              onClick={() => navigate('/inventory')}
-              className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
+              onClick={() => navigate('/clients')}
+              className="bg-cyan-700 hover:bg-cyan-800 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
             >
-              Inventario y Taller
+              Clientes
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => navigate('/cashbox')}
-            className="bg-purple-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
-          >
-            Caja
-          </button>
-          {canViewReports && (
+            <button
+              type="button"
+              onClick={() => navigate('/suppliers')}
+              className="bg-blue-800 hover:bg-blue-900 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
+              Proveedores
+            </button>
             <button
               type="button"
               onClick={() => navigate('/reports')}
-              className="bg-purple-600 hover:bg-purple-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
+              className="bg-purple-600 hover:bg-purple-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
             >
               Reportes
             </button>
-          )}
-          {isAdmin && (
-            <>
-              <button
-                type="button"
-                onClick={() => navigate('/admin/users')}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
-              >
-                Usuarios
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('/settings')}
-                className="bg-slate-800 hover:bg-slate-900 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
-              >
-                Configuración
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="bg-red-600 hover:bg-red-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
-          >
-            Cerrar Sesión
-          </button>
-        </nav>
-      </div>
-
-      {successBanner && (
-        <div className="bg-emerald-50 border border-emerald-300 text-emerald-800 px-4 py-3 rounded-xl flex justify-between items-center font-medium">
-          <span>{successBanner}</span>
-          <button
-            type="button"
-            onClick={() => setSuccessBanner('')}
-            className="text-xs font-bold underline ml-4"
-          >
-            Cerrar
-          </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="bg-red-600 hover:bg-red-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium"
+            >
+              Cerrar Sesión
+            </button>
+          </div>
         </div>
-      )}
 
-      {/* SECCIÓN 1: VENTAS Y CATÁLOGO */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white p-6 rounded-xl shadow border border-gray-100">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4 bg-emerald-50 border border-emerald-200 p-3 rounded-lg">
-            <div>
-              <p className="text-[11px] font-semibold uppercase text-emerald-800">
-                Ventas Sesión
-              </p>
-              <p className="text-base font-extrabold text-emerald-700">
-                + Bs. {sessionIncome.toFixed(2)}
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] font-semibold uppercase text-teal-800">
-                Ingresos Varios
-              </p>
-              <p className="text-base font-extrabold text-teal-700">
-                + Bs. {totalOtherIncomes.toFixed(2)}
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] font-semibold uppercase text-rose-700">
-                Egresos / Pagos
-              </p>
-              <p className="text-base font-extrabold text-rose-600">
-                - Bs. {totalExpenses.toFixed(2)}
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] font-semibold uppercase text-gray-600">
-                Saldo Neto Caja
-              </p>
-              <p
-                className={`text-base font-extrabold ${
-                  netBalance >= 0 ? 'text-gray-900' : 'text-red-600'
-                }`}
+        {statusBanner && (
+          <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-4 py-3 rounded-xl flex flex-wrap justify-between items-center gap-2 text-sm font-medium">
+            <span>{statusBanner}</span>
+            <div className="flex items-center gap-3">
+              {salesNotes[0] && (
+                <button
+                  type="button"
+                  onClick={() => setActiveSaleNote(salesNotes[0])}
+                  className="underline font-bold text-emerald-950"
+                >
+                  Imprimir Última Nota ({salesNotes[0].noteNumber})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setStatusBanner('')}
+                className="text-xs font-bold underline"
               >
-                Bs. {netBalance.toFixed(2)}
-              </p>
+                Cerrar
+              </button>
             </div>
           </div>
+        )}
 
-          <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
-            <h2 className="text-xl font-bold text-gray-900">Catálogo de Productos</h2>
-            {lastReceipt && (
+        {/* Resumen rápido */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white p-4 rounded-xl shadow border border-gray-100">
+            <span className="text-xs text-gray-500 block">Notas de Venta Emitidas</span>
+            <strong className="text-xl font-extrabold text-emerald-700">
+              {companyConfig.currency} {totalSalesFromNotes.toFixed(2)}
+            </strong>
+          </div>
+          <div className="bg-white p-4 rounded-xl shadow border border-gray-100">
+            <span className="text-xs text-gray-500 block">Gastos Registrados</span>
+            <strong className="text-xl font-extrabold text-rose-700">
+              {companyConfig.currency} {totalExpenses.toFixed(2)}
+            </strong>
+          </div>
+          <div className="bg-white p-4 rounded-xl shadow border border-gray-100">
+            <span className="text-xs text-gray-500 block">Clientes en Directorio</span>
+            <strong className="text-xl font-extrabold text-cyan-800">
+              {clientsList.length} cliente(s)
+            </strong>
+          </div>
+        </div>
+
+        {/* Formulario de Nota de Venta */}
+        <div className="bg-white p-6 rounded-xl shadow border border-gray-100 space-y-5">
+          <div className="flex flex-wrap justify-between items-center border-b pb-3 gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-gray-900">
+                Nueva Nota de Venta
+              </h2>
+              <p className="text-xs text-gray-500">
+                Selecciona o escribe un cliente registrado y agrega productos con descuento automático de stock
+              </p>
+            </div>
+            {salesNotes.length > 0 && (
               <button
                 type="button"
-                onClick={() => setReceipt(lastReceipt)}
-                className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg"
+                onClick={() => setActiveSaleNote(salesNotes[0])}
+                className="bg-gray-900 hover:bg-black text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
               >
-                Ver / Imprimir Última Nota de Venta
+                Imprimir Última Nota de Venta
               </button>
             )}
           </div>
 
-          <input
-            type="text"
-            placeholder="Buscar producto..."
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            className="w-full p-2.5 border border-gray-300 rounded-lg mb-4 text-sm"
-          />
-
-          {filteredProducts.length === 0 ? (
-            <p className="text-sm text-gray-500 py-4">No se encontraron productos.</p>
-          ) : (
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4 max-h-[500px] overflow-y-auto">
-              {filteredProducts.map(product => {
-                const inCartQty = getCartQuantity(product.id);
-                const availableStock = Math.max(0, product.stock - inCartQty);
-                const isOutOfStock = availableStock === 0;
-
-                return (
-                  <div
-                    key={product.id}
-                    className={`border p-4 rounded-lg flex flex-col justify-between transition ${
-                      isOutOfStock
-                        ? 'border-gray-200 bg-gray-50 opacity-75'
-                        : 'border-gray-200 bg-white'
-                    }`}
-                  >
-                    <div>
-                      <h3 className="font-semibold text-gray-900">{product.name}</h3>
-                      <p className="text-green-600 font-bold mt-1">
-                        Bs. {product.price.toFixed(2)}
-                      </p>
-                      <p
-                        className={`text-xs mt-0.5 font-medium ${
-                          isOutOfStock ? 'text-red-600 font-bold' : 'text-gray-500'
-                        }`}
-                      >
-                        Stock: {availableStock}
-                        {inCartQty > 0 ? ` (En carrito: ${inCartQty})` : ''}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isOutOfStock}
-                      onClick={() => addToCart(product)}
-                      className={`mt-3 py-1.5 px-3 rounded-lg text-sm font-semibold transition ${
-                        isOutOfStock
-                          ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
-                          : 'bg-indigo-600 text-white hover:bg-indigo-700'
-                      }`}
-                    >
-                      {isOutOfStock ? 'Sin stock' : '+ Agregar'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <div className="bg-white p-6 rounded-xl shadow border border-gray-100 flex flex-col justify-between">
-          <div>
-            <h2 className="text-xl font-bold text-gray-900 mb-4">Carrito de Venta</h2>
-            <div className="space-y-3 max-h-[250px] overflow-y-auto mb-4">
-              {cart.length === 0 ? (
-                <p className="text-gray-500 text-center py-8 text-sm">
-                  El carrito está vacío
-                </p>
-              ) : (
-                cart.map(item => (
-                  <div
-                    key={item.id}
-                    className="flex justify-between items-center border-b pb-2"
-                  >
-                    <div>
-                      <p className="font-medium text-gray-900 text-sm">{item.name}</p>
-                      <p className="text-xs text-gray-500">
-                        {item.quantity} x Bs. {item.price.toFixed(2)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => removeFromCart(item.id)}
-                      className="text-red-600 hover:text-red-800 text-xs font-semibold"
-                    >
-                      Eliminar
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-
-          <div className="border-t pt-4 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 bg-gray-50 p-4 rounded-lg border">
             <div>
-              <label className="text-sm font-semibold text-gray-800">
-                Nombre del Cliente (Opcional)
+              <label className="block text-xs font-bold text-indigo-900 mb-1">
+                N° Nota de Venta
               </label>
               <input
                 type="text"
+                value={saleNoteNumber}
+                onChange={e => setSaleNoteNumber(e.target.value)}
+                className="w-full p-2 border border-indigo-300 rounded-lg text-sm font-mono font-bold bg-white"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <div className="flex justify-between items-center mb-1">
+                <label className="block text-xs font-semibold text-gray-700">
+                  Cliente
+                </label>
+                <button
+                  type="button"
+                  onClick={() => navigate('/clients')}
+                  className="text-[11px] text-cyan-700 hover:underline font-semibold"
+                >
+                  + Gestionar Clientes
+                </button>
+              </div>
+              <input
+                type="text"
+                list="registered-clients-list"
                 value={clientName}
-                onChange={e => setClientName(e.target.value)}
-                placeholder="Ej. Juan Pérez"
-                className="w-full p-2.5 border border-gray-300 rounded-lg mt-1 text-sm"
+                onChange={e => handleSelectClientName(e.target.value)}
+                placeholder="Selecciona o escribe el nombre del cliente"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              />
+              <datalist id="registered-clients-list">
+                {clientsList.map(cli => (
+                  <option key={cli.id} value={cli.name}>
+                    {cli.nit_ci ? `NIT/CI: ${cli.nit_ci}` : ''}
+                  </option>
+                ))}
+              </datalist>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                NIT / CI Cliente
+              </label>
+              <input
+                type="text"
+                value={clientNitCi}
+                onChange={e => setClientNitCi(e.target.value)}
+                placeholder="Opcional"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
               />
             </div>
 
             <div>
-              <label className="text-sm font-semibold text-gray-800">Método de Pago</label>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Método de Pago
+              </label>
               <select
                 value={paymentMethod}
                 onChange={e => setPaymentMethod(e.target.value)}
-                className="w-full p-2.5 border border-gray-300 rounded-lg mt-1 text-sm bg-white"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
               >
-                <option value="efectivo">Efectivo</option>
-                <option value="qr">Pago QR</option>
-                <option value="transferencia">Transferencia</option>
+                <option value="Efectivo">Efectivo</option>
+                <option value="QR / Transferencia">QR / Transferencia</option>
+                <option value="Tarjeta">Tarjeta</option>
+              </select>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleAddDraftItem}
+            className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+          >
+            <div className="md:col-span-5">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Producto del Inventario
+              </label>
+              <select
+                value={selectedProductId}
+                onChange={e => handleSelectProduct(e.target.value)}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                <option value="">-- Selecciona un producto --</option>
+                {items
+                  .filter(i => Number(i.stock || 0) > 0)
+                  .map(prod => (
+                    <option key={prod.id} value={prod.id}>
+                      {prod.name} (Stock: {prod.stock} — {companyConfig.currency}{' '}
+                      {Number(prod.price || 0).toFixed(2)})
+                    </option>
+                  ))}
               </select>
             </div>
 
-            {paymentMethod === 'efectivo' && (
-              <div>
-                <label className="text-sm font-semibold text-gray-800">
-                  Monto Recibido (Bs.)
-                </label>
-                <input
-                  type="number"
-                  value={amountPaid}
-                  onChange={e => setAmountPaid(e.target.value)}
-                  placeholder="0.00"
-                  className="w-full p-2.5 border border-gray-300 rounded-lg mt-1 text-sm"
-                />
-                <p className="text-xs text-gray-700 mt-1.5">
-                  Cambio / Vuelto:{' '}
-                  <span className="font-bold text-indigo-700">
-                    Bs. {changeAmount.toFixed(2)}
-                  </span>
-                </p>
-              </div>
-            )}
-
-            <div className="flex justify-between items-center text-lg font-extrabold pt-3 border-t">
-              <span className="text-gray-900">Total:</span>
-              <span className="text-green-600">Bs. {totalAmount.toFixed(2)}</span>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Cantidad
+              </label>
+              <input
+                type="number"
+                min="1"
+                value={saleQty}
+                onChange={e => setSaleQty(e.target.value)}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
             </div>
 
-            <button
-              type="button"
-              onClick={handleProcessSale}
-              disabled={loading || cart.length === 0}
-              className="w-full bg-green-600 text-white py-3 rounded-lg font-bold hover:bg-green-700 disabled:bg-gray-300 transition"
-            >
-              {loading ? 'Procesando...' : 'Completar Venta'}
-            </button>
-          </div>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Precio Unit. ({companyConfig.currency})
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={saleUnitPrice}
+                onChange={e => setSaleUnitPrice(e.target.value)}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+
+            <div className="md:col-span-3 flex gap-2">
+              <div className="flex-1">
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  N° Serie
+                </label>
+                <input
+                  type="text"
+                  value={saleSerialNumber}
+                  onChange={e => setSaleSerialNumber(e.target.value)}
+                  placeholder="Opcional"
+                  className="w-full p-2 border border-gray-300 rounded-lg text-sm font-mono"
+                />
+              </div>
+              <button
+                type="submit"
+                className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-lg text-sm font-bold shrink-0"
+              >
+                + Agregar
+              </button>
+            </div>
+          </form>
+
+          {draftItems.length > 0 && (
+            <div className="border rounded-lg overflow-hidden">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-gray-100 border-b text-xs uppercase text-gray-600">
+                    <th className="p-2.5">Producto</th>
+                    <th className="p-2.5">N° Serie</th>
+                    <th className="p-2.5 text-center">Cant.</th>
+                    <th className="p-2.5 text-right">P. Unit.</th>
+                    <th className="p-2.5 text-right">Subtotal</th>
+                    <th className="p-2.5 text-center">Quitar</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {draftItems.map(line => (
+                    <tr key={line.tempId}>
+                      <td className="p-2.5 font-semibold">{line.productName}</td>
+                      <td className="p-2.5 font-mono text-xs text-blue-700">
+                        {line.serialNumber || '—'}
+                      </td>
+                      <td className="p-2.5 text-center font-bold">{line.quantity}</td>
+                      <td className="p-2.5 text-right">
+                        {companyConfig.currency} {line.unitPrice.toFixed(2)}
+                      </td>
+                      <td className="p-2.5 text-right font-bold">
+                        {companyConfig.currency} {line.subtotal.toFixed(2)}
+                      </td>
+                      <td className="p-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftItems(prev => prev.filter(d => d.tempId !== line.tempId))
+                          }
+                          className="text-xs text-red-600 hover:underline font-semibold"
+                        >
+                          Quitar
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="flex flex-wrap justify-between items-center bg-gray-50 p-4 border-t gap-3">
+                <div className="flex flex-wrap items-center gap-3 text-sm">
+                  <span>
+                    Condición:
+                  </span>
+                  <select
+                    value={paymentCondition}
+                    onChange={e =>
+                      setPaymentCondition(e.target.value as 'Contado' | 'Crédito Pendiente')
+                    }
+                    className="border border-gray-300 rounded px-2 py-1 text-xs bg-white"
+                  >
+                    <option value="Contado">Contado</option>
+                    <option value="Crédito Pendiente">Crédito Pendiente</option>
+                  </select>
+                  {paymentCondition === 'Crédito Pendiente' && (
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={amountPaidInput}
+                      onChange={e => setAmountPaidInput(e.target.value)}
+                      placeholder="A cuenta / Pagado"
+                      className="border border-gray-300 rounded px-2 py-1 text-xs w-32 bg-white"
+                    />
+                  )}
+                  <span>
+                    Total:{' '}
+                    <strong>
+                      {companyConfig.currency} {totalSaleAmount.toFixed(2)}
+                    </strong>
+                  </span>
+                  {computedPending > 0 && (
+                    <span className="text-amber-700 font-semibold">
+                      Saldo: {companyConfig.currency} {computedPending.toFixed(2)}
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleRegisterSale}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-lg text-sm font-bold disabled:bg-gray-300"
+                >
+                  {saving ? 'Registrando...' : 'Emitir Nota de Venta'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
+
+        {/* Registro de Gastos */}
+        <form
+          onSubmit={handleAddExpense}
+          className="bg-white p-6 rounded-xl shadow border border-gray-100 space-y-4"
+        >
+          <h2 className="text-lg font-bold text-gray-900 border-b pb-2">
+            Registrar Gasto de Caja
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Descripción del Gasto
+              </label>
+              <input
+                type="text"
+                value={expenseDesc}
+                onChange={e => setExpenseDesc(e.target.value)}
+                placeholder="Ej. Transporte / Insumos de limpieza"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Monto ({companyConfig.currency})
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={expenseAmount}
+                onChange={e => setExpenseAmount(e.target.value)}
+                placeholder="0.00"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+            <div className="flex gap-2">
+              <select
+                value={expenseCategory}
+                onChange={e => setExpenseCategory(e.target.value)}
+                className="p-2 border border-gray-300 rounded-lg text-sm bg-white flex-1"
+              >
+                <option value="Operativo">Operativo</option>
+                <option value="Transporte">Transporte</option>
+                <option value="Servicios">Servicios</option>
+              </select>
+              <button
+                type="submit"
+                disabled={saving}
+                className="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-lg text-sm font-bold shrink-0"
+              >
+                + Gasto
+              </button>
+            </div>
+          </div>
+          {loading ? null : (
+            <p className="text-xs text-gray-500">
+              Total gastos registrados: {companyConfig.currency} {totalExpenses.toFixed(2)}
+            </p>
+          )}
+        </form>
       </div>
 
-      {/* SECCIÓN 2: INGRESOS VARIOS (INTERESES BANCARIOS POR CAPITAL GUARDADO, RENDIMIENTOS Y OTROS) */}
-      <div className="bg-white p-6 rounded-xl shadow border border-gray-100">
-        <div className="flex flex-wrap justify-between items-center gap-2 mb-4 border-b pb-3">
-          <div>
-            <h2 className="text-xl font-bold text-gray-900">
-              Ingresos Varios (Intereses Bancarios, Rendimientos y Otros)
-            </h2>
-            <p className="text-xs text-gray-500">
-              Registra entradas de dinero no provenientes de ventas, como intereses ganados por capital guardado en cuenta bancaria
-            </p>
-          </div>
-          <div className="bg-teal-50 border border-teal-200 px-3 py-1.5 rounded-lg text-sm font-bold text-teal-800">
-            Total Ingresos Varios: + Bs. {totalOtherIncomes.toFixed(2)}
-          </div>
-        </div>
-
-        <form
-          onSubmit={handleRegisterOtherIncome}
-          className="grid grid-cols-1 md:grid-cols-12 gap-3 mb-6 items-end"
-        >
-          <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Categoría
-            </label>
-            <select
-              value={otherIncomeCategory}
-              onChange={e =>
-                setOtherIncomeCategory(
-                  e.target.value as
-                    | 'Intereses Bancarios'
-                    | 'Rendimientos'
-                    | 'Otros Ingresos'
-                )
-              }
-              className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white"
-            >
-              <option value="Intereses Bancarios">Intereses Bancarios</option>
-              <option value="Rendimientos">Rendimientos</option>
-              <option value="Otros Ingresos">Otros Ingresos</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-4">
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Descripción / Concepto
-            </label>
+      {/* Modal Historial de Notas de Venta */}
+      {showSalesHistory && (
+        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-xl shadow-2xl max-w-4xl w-full p-6 border border-gray-200 my-8 space-y-4">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h2 className="text-lg font-bold text-gray-900">
+                Historial de Notas de Venta
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSalesHistory(false)}
+                className="text-sm font-bold text-gray-600 hover:text-gray-900"
+              >
+                Cerrar
+              </button>
+            </div>
             <input
               type="text"
-              value={otherIncomeDescription}
-              onChange={e => setOtherIncomeDescription(e.target.value)}
-              placeholder="Ej. Intereses banco por capital guardado, Rendimiento..."
+              value={saleHistorySearch}
+              onChange={e => setSaleHistorySearch(e.target.value)}
+              placeholder="Buscar por N° nota, cliente o producto..."
               className="w-full p-2.5 border border-gray-300 rounded-lg text-sm"
             />
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Monto (Bs.)
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={otherIncomeAmount}
-              onChange={e => setOtherIncomeAmount(e.target.value)}
-              placeholder="0.00"
-              className="w-full p-2.5 border border-gray-300 rounded-lg text-sm"
-            />
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Medio de Ingreso
-            </label>
-            <select
-              value={otherIncomePaymentMethod}
-              onChange={e => setOtherIncomePaymentMethod(e.target.value)}
-              className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white"
-            >
-              <option value="transferencia">Transferencia</option>
-              <option value="efectivo">Efectivo</option>
-              <option value="qr">Pago QR</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <button
-              type="submit"
-              disabled={otherIncomeLoading}
-              className="w-full bg-teal-600 hover:bg-teal-700 text-white py-2.5 px-4 rounded-lg text-sm font-bold transition disabled:bg-gray-300"
-            >
-              {otherIncomeLoading ? 'Guardando...' : '+ Registrar Ingreso'}
-            </button>
-          </div>
-        </form>
-
-        {otherIncomes.length === 0 ? (
-          <p className="text-sm text-gray-500 text-center py-4 bg-gray-50 rounded-lg">
-            No hay ingresos varios registrados todavía.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="bg-gray-50 border-b text-xs uppercase text-gray-600">
-                  <th className="p-2.5">Fecha</th>
-                  <th className="p-2.5">Categoría</th>
-                  <th className="p-2.5">Descripción</th>
-                  <th className="p-2.5">Medio</th>
-                  <th className="p-2.5 text-right">Monto</th>
-                  <th className="p-2.5 text-center">Acción</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {otherIncomes.map(inc => (
-                  <tr key={inc.id} className="hover:bg-gray-50">
-                    <td className="p-2.5 text-xs text-gray-500">
-                      {new Date(inc.created_at).toLocaleString()}
-                    </td>
-                    <td className="p-2.5">
-                      <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-teal-100 text-teal-800">
-                        {inc.category}
-                      </span>
-                    </td>
-                    <td className="p-2.5 font-medium text-gray-900">{inc.description}</td>
-                    <td className="p-2.5 text-xs text-gray-600">
-                      {formatPaymentMethodLabel(inc.payment_method)}
-                    </td>
-                    <td className="p-2.5 text-right font-bold text-teal-700">
-                      + Bs. {Number(inc.amount).toFixed(2)}
-                    </td>
-                    <td className="p-2.5 text-center">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteOtherIncome(inc.id)}
-                        className="text-xs text-red-600 hover:underline font-semibold"
-                      >
-                        Eliminar
-                      </button>
-                    </td>
+            <div className="max-h-96 overflow-y-auto border rounded-lg">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-gray-50 border-b text-xs uppercase text-gray-600">
+                    <th className="p-2.5">N° Nota</th>
+                    <th className="p-2.5">Fecha</th>
+                    <th className="p-2.5">Cliente</th>
+                    <th className="p-2.5 text-right">Total</th>
+                    <th className="p-2.5 text-center">Comprobante</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* SECCIÓN 3: EGRESOS Y PAGOS (SALARIOS, SERVICIOS Y OTROS) */}
-      <div className="bg-white p-6 rounded-xl shadow border border-gray-100">
-        <div className="flex flex-wrap justify-between items-center gap-2 mb-4 border-b pb-3">
-          <div>
-            <h2 className="text-xl font-bold text-gray-900">
-              Egresos y Pagos (Salarios, Servicios y Otros)
-            </h2>
-            <p className="text-xs text-gray-500">
-              Registra salidas de dinero de caja por sueldos, servicios básicos o gastos operativos
-            </p>
-          </div>
-          <div className="bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg text-sm font-bold text-rose-700">
-            Total Egresos: - Bs. {totalExpenses.toFixed(2)}
+                </thead>
+                <tbody className="divide-y">
+                  {filteredSalesHistory.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-4 text-center text-gray-500">
+                        No hay notas de venta en el historial local.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredSalesHistory.map(n => (
+                      <tr key={n.noteNumber}>
+                        <td className="p-2.5 font-mono text-xs font-bold">{n.noteNumber}</td>
+                        <td className="p-2.5 text-xs text-gray-500">
+                          {new Date(n.createdAt).toLocaleString()}
+                        </td>
+                        <td className="p-2.5 font-medium">{n.clientName}</td>
+                        <td className="p-2.5 text-right font-bold">
+                          {companyConfig.currency} {n.totalAmount.toFixed(2)}
+                        </td>
+                        <td className="p-2.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowSalesHistory(false);
+                              setActiveSaleNote(n);
+                            }}
+                            className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-3 py-1 rounded"
+                          >
+                            Ver / Imprimir
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
+      )}
 
-        <form
-          onSubmit={handleRegisterExpense}
-          className="grid grid-cols-1 md:grid-cols-12 gap-3 mb-6 items-end"
-        >
-          <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Categoría
-            </label>
-            <select
-              value={expenseCategory}
-              onChange={e =>
-                setExpenseCategory(e.target.value as 'Salarios' | 'Servicios' | 'Otros')
-              }
-              className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white"
-            >
-              <option value="Salarios">Salarios</option>
-              <option value="Servicios">Servicios</option>
-              <option value="Otros">Otros</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-4">
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Descripción / Beneficiario
-            </label>
-            <input
-              type="text"
-              value={expenseDescription}
-              onChange={e => setExpenseDescription(e.target.value)}
-              placeholder="Ej. Sueldo técnico, Luz, Internet, Insumos..."
-              className="w-full p-2.5 border border-gray-300 rounded-lg text-sm"
-            />
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Monto (Bs.)
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={expenseAmount}
-              onChange={e => setExpenseAmount(e.target.value)}
-              placeholder="0.00"
-              className="w-full p-2.5 border border-gray-300 rounded-lg text-sm"
-            />
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Medio de Pago
-            </label>
-            <select
-              value={expensePaymentMethod}
-              onChange={e => setExpensePaymentMethod(e.target.value)}
-              className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white"
-            >
-              <option value="efectivo">Efectivo</option>
-              <option value="transferencia">Transferencia</option>
-              <option value="qr">Pago QR</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <button
-              type="submit"
-              disabled={expenseLoading}
-              className="w-full bg-rose-600 hover:bg-rose-700 text-white py-2.5 px-4 rounded-lg text-sm font-bold transition disabled:bg-gray-300"
-            >
-              {expenseLoading ? 'Guardando...' : '+ Registrar Pago'}
-            </button>
-          </div>
-        </form>
-
-        {expenses.length === 0 ? (
-          <p className="text-sm text-gray-500 text-center py-4 bg-gray-50 rounded-lg">
-            No hay egresos ni pagos registrados todavía.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="bg-gray-50 border-b text-xs uppercase text-gray-600">
-                  <th className="p-2.5">Fecha</th>
-                  <th className="p-2.5">Categoría</th>
-                  <th className="p-2.5">Descripción</th>
-                  <th className="p-2.5">Medio</th>
-                  <th className="p-2.5 text-right">Monto</th>
-                  <th className="p-2.5 text-center">Acción</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {expenses.map(exp => (
-                  <tr key={exp.id} className="hover:bg-gray-50">
-                    <td className="p-2.5 text-xs text-gray-500">
-                      {new Date(exp.created_at).toLocaleString()}
-                    </td>
-                    <td className="p-2.5">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded text-xs font-semibold ${
-                          exp.category === 'Salarios'
-                            ? 'bg-indigo-100 text-indigo-800'
-                            : exp.category === 'Servicios'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-slate-100 text-slate-800'
-                        }`}
-                      >
-                        {exp.category}
-                      </span>
-                    </td>
-                    <td className="p-2.5 font-medium text-gray-900">{exp.description}</td>
-                    <td className="p-2.5 text-xs text-gray-600">
-                      {formatPaymentMethodLabel(exp.payment_method)}
-                    </td>
-                    <td className="p-2.5 text-right font-bold text-rose-600">
-                      - Bs. {Number(exp.amount).toFixed(2)}
-                    </td>
-                    <td className="p-2.5 text-center">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteExpense(exp.id)}
-                        className="text-xs text-red-600 hover:underline font-semibold"
-                      >
-                        Eliminar
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* MODAL DE NOTA DE VENTA */}
-      {receipt && (
-        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-[9999] overflow-y-auto">
-          <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full p-6 border border-gray-200 my-8">
+      {/* Modal Imprimible: Nota de Venta */}
+      {activeSaleNote && (
+        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full p-6 border border-gray-300 my-8">
             <style>{`
               @media print {
                 body * { visibility: hidden; }
-                #cashbox-sale-note, #cashbox-sale-note * { visibility: visible; }
-                #cashbox-sale-note { position: absolute; left: 0; top: 0; width: 100%; padding: 16px; }
-                .no-print-note { display: none !important; }
+                #printable-sale-note, #printable-sale-note * { visibility: visible; }
+                #printable-sale-note { position: absolute; left: 0; top: 0; width: 100%; padding: 20px; }
+                .no-print-sale-note { display: none !important; }
               }
             `}</style>
-
-            <div id="cashbox-sale-note" className="space-y-4 text-gray-900">
-              <div className="flex justify-between items-start border-b-2 border-gray-800 pb-3">
-                <div className="flex items-center gap-2.5">
-                  {companyConfig.logoUrl && (
-                    <img
-                      src={companyConfig.logoUrl}
-                      alt="Logo"
-                      className="w-11 h-11 object-contain"
-                    />
+            <div id="printable-sale-note" className="space-y-4 text-gray-900">
+              <div className="flex justify-between items-start border-b-2 border-gray-800 pb-4">
+                <div>
+                  <h2 className="text-lg font-extrabold uppercase">
+                    {companyConfig.companyName}
+                  </h2>
+                  {companyConfig.nit && (
+                    <p className="text-xs text-gray-600">NIT: {companyConfig.nit}</p>
                   )}
-                  <div>
-                    <h2 className="text-lg font-extrabold uppercase">
-                      {companyConfig.companyName}
-                    </h2>
-                    {companyConfig.nit && (
-                      <p className="text-[11px] text-gray-600">NIT: {companyConfig.nit}</p>
-                    )}
-                    {companyConfig.address && (
-                      <p className="text-[11px] text-gray-600">{companyConfig.address}</p>
-                    )}
-                    {companyConfig.phone && (
-                      <p className="text-[11px] text-gray-600">Tel: {companyConfig.phone}</p>
-                    )}
-                  </div>
+                  {companyConfig.address && (
+                    <p className="text-xs text-gray-600">{companyConfig.address}</p>
+                  )}
                 </div>
                 <div className="text-right">
-                  <span className="inline-block bg-gray-900 text-white text-[11px] font-bold px-2.5 py-0.5 rounded uppercase">
+                  <span className="inline-block bg-gray-900 text-white text-xs font-bold px-3 py-1 rounded uppercase">
                     Nota de Venta
                   </span>
-                  <p className="text-xs text-gray-500 font-mono mt-1">
-                    Ref: #{String(receipt.id).slice(0, 8).toUpperCase()}
+                  <p className="text-sm font-mono font-bold mt-1">
+                    N° {activeSaleNote.noteNumber}
                   </p>
-                  <p className="text-[11px] text-gray-600 mt-0.5">
-                    {new Date(receipt.createdAt).toLocaleString()}
+                  <p className="text-xs text-gray-500">
+                    {new Date(activeSaleNote.createdAt).toLocaleString()}
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap justify-between gap-2 text-xs bg-gray-50 p-2.5 rounded border">
+              <div className="grid grid-cols-2 gap-2 bg-gray-50 p-3 rounded border text-xs">
                 <div>
-                  <span className="font-bold">Cliente:</span> {receipt.clientName}
+                  <span className="font-bold">Cliente:</span> {activeSaleNote.clientName}
                 </div>
                 <div>
-                  <span className="font-bold">Modo de Pago:</span>{' '}
-                  <span className="font-semibold uppercase">
-                    {formatPaymentMethodLabel(receipt.paymentMethod)}
-                  </span>
+                  <span className="font-bold">NIT/CI:</span>{' '}
+                  {activeSaleNote.clientNitCi || '—'}
+                </div>
+                <div className="col-span-2">
+                  <span className="font-bold">Pago:</span> {activeSaleNote.paymentMethod}
                 </div>
               </div>
 
               <table className="w-full text-left border-collapse border border-gray-300 text-xs">
                 <thead>
-                  <tr className="bg-gray-100 border-b border-gray-300 font-bold">
+                  <tr className="bg-gray-100 border-b border-gray-300 font-bold uppercase">
                     <th className="p-2 border-r border-gray-300 text-center">Cant.</th>
                     <th className="p-2 border-r border-gray-300">Producto</th>
                     <th className="p-2 border-r border-gray-300 text-right">P. Unit.</th>
@@ -1421,113 +1013,38 @@ export default function Cashbox() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-300">
-                  {receipt.items.map((item, idx) => (
-                    <tr key={`${item.id}-${idx}`}>
+                  {activeSaleNote.items.map(it => (
+                    <tr key={it.tempId}>
                       <td className="p-2 border-r border-gray-300 text-center font-bold">
-                        {item.quantity}
+                        {it.quantity}
                       </td>
-                      <td className="p-2 border-r border-gray-300">{item.name}</td>
+                      <td className="p-2 border-r border-gray-300">
+                        {it.productName}
+                        {it.serialNumber ? ` (S/N: ${it.serialNumber})` : ''}
+                      </td>
                       <td className="p-2 border-r border-gray-300 text-right">
-                        Bs. {item.price.toFixed(2)}
+                        {companyConfig.currency} {it.unitPrice.toFixed(2)}
                       </td>
                       <td className="p-2 text-right font-semibold">
-                        Bs. {item.subtotal.toFixed(2)}
+                        {companyConfig.currency} {it.subtotal.toFixed(2)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
-                  <tr className="bg-gray-50 font-bold">
-                    <td colSpan={3} className="p-2 border-r border-gray-300 text-right">
-                      Pagado:
-                    </td>
-                    <td className="p-2 text-right text-emerald-700">
-                      Bs. {receipt.amountPaid.toFixed(2)}
-                    </td>
-                  </tr>
-                  {receipt.changeAmount > 0 && (
-                    <tr className="bg-gray-50 font-bold">
-                      <td colSpan={3} className="p-2 border-r border-gray-300 text-right">
-                        Cambio / Vuelto:
-                      </td>
-                      <td className="p-2 text-right text-indigo-700">
-                        Bs. {receipt.changeAmount.toFixed(2)}
-                      </td>
-                    </tr>
-                  )}
                   <tr className="bg-gray-100 border-t-2 border-gray-800 font-extrabold text-sm">
-                    <td
-                      colSpan={3}
-                      className="p-2 border-r border-gray-300 text-right uppercase"
-                    >
+                    <td colSpan={3} className="p-2 border-r border-gray-300 text-right uppercase">
                       Total:
                     </td>
-                    <td className="p-2 text-right">Bs. {receipt.total.toFixed(2)}</td>
+                    <td className="p-2 text-right">
+                      {companyConfig.currency} {activeSaleNote.totalAmount.toFixed(2)}
+                    </td>
                   </tr>
                 </tfoot>
               </table>
-
-              {(isQrOrTransfer(receipt.paymentMethod) ||
-                companyConfig.bankName ||
-                companyConfig.accountNumber ||
-                companyConfig.qrUrl) && (
-                <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3 text-xs space-y-2">
-                  <p className="font-bold text-blue-950 uppercase">
-                    Datos de Pago ({formatPaymentMethodLabel(receipt.paymentMethod)})
-                  </p>
-
-                  {(companyConfig.bankName ||
-                    companyConfig.accountNumber ||
-                    companyConfig.accountHolder) && (
-                    <div className="text-gray-800 space-y-0.5">
-                      {companyConfig.bankName && (
-                        <p>
-                          <span className="font-semibold">Banco:</span>{' '}
-                          {companyConfig.bankName}
-                        </p>
-                      )}
-                      {companyConfig.accountNumber && (
-                        <p>
-                          <span className="font-semibold">N° Cuenta:</span>{' '}
-                          <span className="font-mono">{companyConfig.accountNumber}</span>
-                        </p>
-                      )}
-                      {companyConfig.accountHolder && (
-                        <p>
-                          <span className="font-semibold">Titular:</span>{' '}
-                          {companyConfig.accountHolder}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {String(receipt.paymentMethod || '').toLowerCase() === 'qr' && (
-                    <div className="flex flex-col items-center justify-center pt-1">
-                      {companyConfig.qrUrl ? (
-                        <img
-                          src={companyConfig.qrUrl}
-                          alt="Código QR de Pago"
-                          className="w-36 h-36 object-contain bg-white p-1.5 border rounded"
-                        />
-                      ) : (
-                        <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1">
-                          Configura tu imagen QR o datos bancarios en el módulo{' '}
-                          <strong>Configuración</strong>.
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {companyConfig.warrantyNotes && (
-                <div className="border-t pt-2 text-[11px] text-gray-600">
-                  <span className="font-bold">Garantía:</span> {companyConfig.warrantyNotes}
-                </div>
-              )}
             </div>
 
-            <div className="flex justify-end gap-2 mt-4 pt-3 border-t no-print-note">
+            <div className="flex justify-end gap-2 pt-4 mt-4 border-t no-print-sale-note">
               <button
                 type="button"
                 onClick={() => window.print()}
@@ -1537,8 +1054,8 @@ export default function Cashbox() {
               </button>
               <button
                 type="button"
-                onClick={() => setReceipt(null)}
-                className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded text-sm font-semibold"
+                onClick={() => setActiveSaleNote(null)}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded text-sm font-semibold"
               >
                 Cerrar
               </button>
