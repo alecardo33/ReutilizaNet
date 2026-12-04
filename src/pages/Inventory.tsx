@@ -39,6 +39,7 @@ interface PurchaseNoteItem {
 
 interface PurchaseNote {
   id: string;
+  noteNumber: string;
   createdAt: string;
   supplier: string;
   paymentStatus: 'Pagado' | 'Crédito Pendiente';
@@ -72,6 +73,7 @@ export default function Inventory() {
   const [originalNoteBeforeEdit, setOriginalNoteBeforeEdit] = useState<PurchaseNote | null>(null);
 
   // Datos generales de la Nota de Compra
+  const [noteNumber, setNoteNumber] = useState('NC-0001');
   const [supplier, setSupplier] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<'Pagado' | 'Crédito Pendiente'>('Pagado');
   const [amountPaidInput, setAmountPaidInput] = useState('');
@@ -109,12 +111,32 @@ export default function Inventory() {
     loadInitialData();
   }, []);
 
+  const computeNextNoteNumber = (notesList: PurchaseNote[]): string => {
+    let maxNum = 0;
+    notesList.forEach(n => {
+      const candidate = String(n.noteNumber || n.id || '');
+      const match = candidate.match(/(\d+)/g);
+      if (match && match.length > 0) {
+        const lastDigits = parseInt(match[match.length - 1], 10);
+        if (!isNaN(lastDigits) && lastDigits < 1000000 && lastDigits > maxNum) {
+          maxNum = lastDigits;
+        }
+      }
+    });
+    const next = maxNum + 1;
+    return `NC-${String(next).padStart(4, '0')}`;
+  };
+
   const loadLocalNotes = (): PurchaseNote[] => {
     try {
       const raw = localStorage.getItem(LOCAL_PURCHASE_NOTES_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map((n: any, idx: number) => ({
+        ...n,
+        noteNumber: n.noteNumber || n.id || `NC-${String(parsed.length - idx).padStart(4, '0')}`
+      }));
     } catch {
       return [];
     }
@@ -158,6 +180,7 @@ export default function Inventory() {
 
         purRes.data.forEach((row: any, idx: number) => {
           const noteRef = String(row.note_id || row.purchase_note_id || row.id || `row-${idx}`);
+          const displayNum = String(row.note_number || row.note_id || noteRef);
           const qty = Number(row.quantity || 1) || 1;
           const unitCost = Number(row.unit_cost || 0) || 0;
           const totalCost = Number(row.total_cost ?? qty * unitCost) || 0;
@@ -184,6 +207,7 @@ export default function Inventory() {
           if (!existing) {
             groupedMap.set(noteRef, {
               id: noteRef,
+              noteNumber: displayNum,
               createdAt: row.created_at || new Date().toISOString(),
               supplier: row.supplier || 'Proveedor General',
               paymentStatus: pending > 0.009 ? 'Crédito Pendiente' : 'Pagado',
@@ -214,8 +238,10 @@ export default function Inventory() {
           }
         });
         setPurchaseNotes(merged);
+        setNoteNumber(computeNextNoteNumber(merged));
       } else {
         setPurchaseNotes(localNotes);
+        setNoteNumber(computeNextNoteNumber(localNotes));
       }
     } finally {
       setLoading(false);
@@ -291,9 +317,10 @@ export default function Inventory() {
     setDraftLines(prev => prev.filter(l => l.tempId !== tempId));
   };
 
-  const cancelEditingNote = () => {
+  const cancelEditingNote = (notesReference: PurchaseNote[] = purchaseNotes) => {
     setEditingNoteId(null);
     setOriginalNoteBeforeEdit(null);
+    setNoteNumber(computeNextNoteNumber(notesReference));
     setSupplier('');
     setPaymentStatus('Pagado');
     setAmountPaidInput('');
@@ -306,6 +333,7 @@ export default function Inventory() {
     setActivePurchaseNote(null);
     setEditingNoteId(note.id);
     setOriginalNoteBeforeEdit(note);
+    setNoteNumber(note.noteNumber || note.id);
     setSupplier(note.supplier || '');
     setPaymentStatus(note.paymentStatus || 'Pagado');
     setAmountPaidInput(String(note.amountPaid ?? ''));
@@ -332,7 +360,13 @@ export default function Inventory() {
     currentList: InventoryItem[],
     productName: string,
     deltaQty: number,
-    fallbackMeta?: { category?: string; condition?: string; cost?: number; price?: number; serialNumber?: string }
+    fallbackMeta?: {
+      category?: string;
+      condition?: string;
+      cost?: number;
+      price?: number;
+      serialNumber?: string;
+    }
   ): Promise<InventoryItem[]> => {
     const cleanLower = productName.trim().toLowerCase();
     const matchIndex = currentList.findIndex(
@@ -411,12 +445,13 @@ export default function Inventory() {
   };
 
   const handleDeletePurchaseNote = async (note: PurchaseNote, revertStock = true) => {
+    const labelNum = note.noteNumber || note.id;
     const confirmMsg = revertStock
-      ? `¿Eliminar la nota de compra ${note.id} y descontar ${note.items.reduce(
+      ? `¿Eliminar la nota de compra N° ${labelNum} y descontar ${note.items.reduce(
           (acc, i) => acc + i.quantity,
           0
         )} unidad(es) del inventario?`
-      : `¿Eliminar la nota de compra ${note.id} SIN modificar el stock actual del inventario?`;
+      : `¿Eliminar la nota de compra N° ${labelNum} SIN modificar el stock actual del inventario?`;
 
     if (!window.confirm(confirmMsg)) return;
 
@@ -445,13 +480,15 @@ export default function Inventory() {
         setActivePurchaseNote(null);
       }
       if (editingNoteId === note.id) {
-        cancelEditingNote();
+        cancelEditingNote(remainingNotes);
+      } else if (!editingNoteId) {
+        setNoteNumber(computeNextNoteNumber(remainingNotes));
       }
 
       setStatusBanner(
         revertStock
-          ? `Nota de compra ${note.id} eliminada y stock ajustado en inventario.`
-          : `Nota de compra ${note.id} eliminada sin modificar inventario.`
+          ? `Nota de compra N° ${labelNum} eliminada y stock ajustado en inventario.`
+          : `Nota de compra N° ${labelNum} eliminada sin modificar inventario.`
       );
     } finally {
       setSavingNote(false);
@@ -482,13 +519,25 @@ export default function Inventory() {
       return;
     }
 
+    const cleanNoteNum = noteNumber.trim() || computeNextNoteNumber(purchaseNotes);
+    const duplicateExists = purchaseNotes.some(
+      n =>
+        n.id !== editingNoteId &&
+        String(n.noteNumber || n.id).trim().toLowerCase() === cleanNoteNum.toLowerCase()
+    );
+    if (duplicateExists) {
+      alert(`Ya existe una nota de compra registrada con el número "${cleanNoteNum}". Usa otro número.`);
+      return;
+    }
+
     setSavingNote(true);
     setStatusBanner('');
     const isEditing = Boolean(editingNoteId);
-    const noteId = editingNoteId || `NC-${Date.now()}`;
-    const nowIso = isEditing && originalNoteBeforeEdit?.createdAt
-      ? originalNoteBeforeEdit.createdAt
-      : new Date().toISOString();
+    const noteId = editingNoteId || cleanNoteNum;
+    const nowIso =
+      isEditing && originalNoteBeforeEdit?.createdAt
+        ? originalNoteBeforeEdit.createdAt
+        : new Date().toISOString();
     const cleanSupplier = supplier.trim() || 'Proveedor General';
     const createdProductNames: string[] = [];
 
@@ -527,12 +576,41 @@ export default function Inventory() {
         if (!hadInCatalog) {
           createdProductNames.push(line.itemName);
         }
+
+        if (!isEditing) {
+          const lineSubtotal = Number((line.quantity * line.unitCost).toFixed(2));
+          const linePaidShare =
+            draftTotal > 0
+              ? Number(((lineSubtotal / draftTotal) * computedPaidAmount).toFixed(2))
+              : lineSubtotal;
+
+          await supabase.from('purchases').insert([
+            {
+              item_name: line.itemName,
+              category: line.category,
+              condition: line.condition,
+              supplier: cleanSupplier,
+              quantity: line.quantity,
+              unit_cost: line.unitCost,
+              price: line.salePrice,
+              total_cost: lineSubtotal,
+              amount_paid: linePaidShare,
+              payment_status: paymentStatus,
+              serial_number: line.serialNumber || null,
+              notes: [`Nota N° ${cleanNoteNum}`, noteObservations.trim()]
+                .filter(Boolean)
+                .join(' — '),
+              created_at: nowIso
+            }
+          ]);
+        }
       }
 
       setItems(updatedItemsList);
 
       const savedNote: PurchaseNote = {
         id: noteId,
+        noteNumber: cleanNoteNum,
         createdAt: nowIso,
         supplier: cleanSupplier,
         paymentStatus,
@@ -566,11 +644,11 @@ export default function Inventory() {
           : '';
       setStatusBanner(
         isEditing
-          ? `Nota de compra ${noteId} actualizada y stock recalculado.${createdMsg}`
-          : `Nota de compra ${noteId} guardada y stock actualizado.${createdMsg}`
+          ? `Nota de compra N° ${cleanNoteNum} actualizada y stock recalculado.${createdMsg}`
+          : `Nota de compra N° ${cleanNoteNum} guardada y stock actualizado.${createdMsg}`
       );
 
-      cancelEditingNote();
+      cancelEditingNote(updatedNotes);
     } finally {
       setSavingNote(false);
     }
@@ -595,7 +673,7 @@ export default function Inventory() {
     if (!noteSearch.trim()) return true;
     const q = noteSearch.toLowerCase();
     return (
-      n.id.toLowerCase().includes(q) ||
+      String(n.noteNumber || n.id).toLowerCase().includes(q) ||
       n.supplier.toLowerCase().includes(q) ||
       n.items.some(
         i =>
@@ -634,7 +712,7 @@ export default function Inventory() {
                 Inventario y Notas de Compra — {companyConfig.companyName}
               </h1>
               <p className="text-xs text-gray-500">
-                Carga notas con número de serie, crea productos nuevos, corrige o elimina notas e imprime en cualquier momento
+                Carga notas numeradas con número de serie, crea productos nuevos, corrige o elimina notas e imprime en cualquier momento
               </p>
             </div>
           </div>
@@ -712,18 +790,18 @@ export default function Inventory() {
             <div>
               <h2 className="text-lg font-bold text-gray-900">
                 {editingNoteId
-                  ? `Corrigiendo Nota de Compra (${editingNoteId})`
+                  ? `Corrigiendo Nota de Compra N° ${noteNumber}`
                   : 'Cargar Nota Completa de Compra / Ingreso'}
               </h2>
               <p className="text-xs text-gray-500">
-                Selecciona productos existentes o escribe uno nuevo para crearlo automáticamente al guardar la nota
+                Asigna el N° de Nota de Compra, agrega productos nuevos o existentes y guarda para actualizar el stock
               </p>
             </div>
             <div className="flex items-center gap-2">
               {editingNoteId && (
                 <button
                   type="button"
-                  onClick={cancelEditingNote}
+                  onClick={() => cancelEditingNote()}
                   className="bg-gray-200 hover:bg-gray-300 text-gray-800 text-xs font-semibold px-3.5 py-2 rounded-lg"
                 >
                   Cancelar Corrección
@@ -735,14 +813,27 @@ export default function Inventory() {
                   onClick={() => setActivePurchaseNote(purchaseNotes[0])}
                   className="bg-gray-900 hover:bg-black text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
                 >
-                  Imprimir Última Nota de Compra
+                  Imprimir Última Nota ({purchaseNotes[0].noteNumber || purchaseNotes[0].id})
                 </button>
               )}
             </div>
           </div>
 
-          {/* Encabezado de la Nota */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-gray-50 p-4 rounded-lg border">
+          {/* Encabezado de la Nota con N° de Nota de Compra */}
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 bg-gray-50 p-4 rounded-lg border">
+            <div>
+              <label className="block text-xs font-bold text-indigo-900 mb-1">
+                N° Nota de Compra
+              </label>
+              <input
+                type="text"
+                value={noteNumber}
+                onChange={e => setNoteNumber(e.target.value)}
+                placeholder="Ej. NC-0001"
+                className="w-full p-2 border border-indigo-300 rounded-lg text-sm font-mono font-bold text-indigo-950 bg-white"
+              />
+            </div>
+
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
                 Proveedor
@@ -790,7 +881,7 @@ export default function Inventory() {
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Observación / N° Factura o Recibo
+                Observación / Factura Ref.
               </label>
               <input
                 type="text"
@@ -962,7 +1053,10 @@ export default function Inventory() {
               <div className="flex flex-wrap justify-between items-center bg-gray-50 p-4 border-t gap-3">
                 <div className="text-sm space-x-4">
                   <span>
-                    Total Nota: <strong>Bs. {draftTotal.toFixed(2)}</strong>
+                    Nota: <strong className="font-mono text-indigo-900">{noteNumber || 'Sin número'}</strong>
+                  </span>
+                  <span>
+                    Total: <strong>Bs. {draftTotal.toFixed(2)}</strong>
                   </span>
                   <span>
                     Pagado: <strong className="text-emerald-700">Bs. {computedPaidAmount.toFixed(2)}</strong>
@@ -984,7 +1078,7 @@ export default function Inventory() {
                     ? 'Guardando...'
                     : editingNoteId
                     ? 'Guardar Cambios de la Nota'
-                    : 'Guardar Nota de Compra'}
+                    : `Guardar Nota ${noteNumber || ''}`}
                 </button>
               </div>
             </div>
@@ -1069,7 +1163,7 @@ export default function Inventory() {
                   Historial de Notas de Compra
                 </h2>
                 <p className="text-xs text-gray-500">
-                  Consulta, corrige, elimina o imprime cualquier nota de compra guardada
+                  Consulta por número de nota, corrige, elimina o imprime cualquier nota guardada
                 </p>
               </div>
               <button
@@ -1085,7 +1179,7 @@ export default function Inventory() {
               type="text"
               value={noteSearch}
               onChange={e => setNoteSearch(e.target.value)}
-              placeholder="Buscar por código de nota, proveedor, producto o número de serie..."
+              placeholder="Buscar por N° de nota de compra, proveedor, producto o número de serie..."
               className="w-full p-2.5 border border-gray-300 rounded-lg text-sm"
             />
 
@@ -1093,7 +1187,7 @@ export default function Inventory() {
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-gray-50 border-b text-xs uppercase text-gray-600">
-                    <th className="p-2.5">Nota</th>
+                    <th className="p-2.5">N° Nota</th>
                     <th className="p-2.5">Fecha</th>
                     <th className="p-2.5">Proveedor</th>
                     <th className="p-2.5">Ítems y Series</th>
@@ -1111,7 +1205,9 @@ export default function Inventory() {
                   ) : (
                     filteredNotes.map(n => (
                       <tr key={n.id} className="hover:bg-gray-50">
-                        <td className="p-2.5 font-mono text-xs font-bold">{n.id}</td>
+                        <td className="p-2.5 font-mono text-xs font-extrabold text-indigo-900">
+                          {n.noteNumber || n.id}
+                        </td>
                         <td className="p-2.5 text-xs text-gray-500">
                           {new Date(n.createdAt).toLocaleString()}
                         </td>
@@ -1210,8 +1306,8 @@ export default function Inventory() {
                   <span className="inline-block bg-gray-900 text-white text-xs font-bold px-3 py-1 rounded uppercase">
                     Nota de Compra
                   </span>
-                  <p className="text-xs font-mono text-gray-600 mt-1">
-                    Ref: {activePurchaseNote.id}
+                  <p className="text-sm font-mono font-extrabold text-gray-900 mt-1">
+                    N° {activePurchaseNote.noteNumber || activePurchaseNote.id}
                   </p>
                   <p className="text-xs text-gray-500 mt-0.5">
                     {new Date(activePurchaseNote.createdAt).toLocaleString()}
