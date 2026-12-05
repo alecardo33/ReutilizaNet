@@ -52,6 +52,14 @@ interface ExpenseRow {
   created_at?: string;
 }
 
+interface MiscIncomeRow {
+  id: string;
+  description: string;
+  amount: number;
+  category?: string;
+  created_at?: string;
+}
+
 interface CompanyConfig {
   companyName: string;
   nit: string;
@@ -66,12 +74,14 @@ interface CompanyConfig {
 
 const LOCAL_CLIENTS_KEY = 'reutilizanet_clients_v1';
 const LOCAL_SALES_NOTES_KEY = 'reutilizanet_sales_notes_v1';
+const LOCAL_MISC_INCOME_KEY = 'reutilizanet_misc_income_v1';
 
 export default function Cashbox() {
   const navigate = useNavigate();
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [clientsList, setClientsList] = useState<ClientOption[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRow[]>([]);
+  const [miscIncomes, setMiscIncomes] = useState<MiscIncomeRow[]>([]);
   const [salesNotes, setSalesNotes] = useState<CompletedSaleNote[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -92,6 +102,11 @@ export default function Cashbox() {
   const [saleUnitPrice, setSaleUnitPrice] = useState('');
   const [saleSerialNumber, setSaleSerialNumber] = useState('');
   const [draftItems, setDraftItems] = useState<SaleDraftItem[]>([]);
+
+  // Registro rápido de ingreso vario / intereses bancarios
+  const [incomeCategory, setIncomeCategory] = useState('Intereses bancarios');
+  const [incomeDesc, setIncomeDesc] = useState('');
+  const [incomeAmount, setIncomeAmount] = useState('');
 
   // Registro rápido de gasto
   const [expenseDesc, setExpenseDesc] = useState('');
@@ -163,13 +178,33 @@ export default function Cashbox() {
     }
   };
 
+  const loadLocalMiscIncome = (): MiscIncomeRow[] => {
+    try {
+      const raw = localStorage.getItem(LOCAL_MISC_INCOME_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const saveLocalMiscIncome = (rows: MiscIncomeRow[]) => {
+    try {
+      localStorage.setItem(LOCAL_MISC_INCOME_KEY, JSON.stringify(rows));
+    } catch {
+      // Ignorar error de almacenamiento
+    }
+  };
+
   const loadInitialData = async () => {
     setLoading(true);
     try {
-      const [invRes, cliRes, expRes, settingsRes] = await Promise.all([
+      const [invRes, cliRes, expRes, incRes, settingsRes] = await Promise.all([
         supabase.from('inventory').select('*').order('name', { ascending: true }),
         supabase.from('clients').select('id, name, nit_ci, phone').order('name', { ascending: true }),
         supabase.from('expenses').select('*').order('created_at', { ascending: false }),
+        supabase.from('other_incomes').select('*').order('created_at', { ascending: false }),
         supabase.from('company_settings').select('*').eq('id', 1).maybeSingle()
       ]);
 
@@ -193,6 +228,19 @@ export default function Cashbox() {
 
       if (!expRes.error && Array.isArray(expRes.data)) {
         setExpenses(expRes.data);
+      }
+
+      const localInc = loadLocalMiscIncome();
+      if (!incRes.error && Array.isArray(incRes.data)) {
+        const mergedInc = [...incRes.data];
+        localInc.forEach(li => {
+          if (!mergedInc.some(m => String(m.id) === String(li.id))) {
+            mergedInc.unshift(li);
+          }
+        });
+        setMiscIncomes(mergedInc);
+      } else {
+        setMiscIncomes(localInc);
       }
 
       if (!settingsRes.error && settingsRes.data) {
@@ -382,6 +430,52 @@ export default function Cashbox() {
     }
   };
 
+  const handleAddMiscIncome = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amountNum = Number(incomeAmount);
+    const cleanDesc = incomeDesc.trim() || incomeCategory;
+
+    if (isNaN(amountNum) || amountNum <= 0) {
+      alert('Ingresa un monto válido mayor a 0 para el ingreso.');
+      return;
+    }
+
+    setSaving(true);
+    setStatusBanner('');
+    try {
+      const nowIso = new Date().toISOString();
+      const { data } = await supabase
+        .from('other_incomes')
+        .insert([
+          {
+            description: cleanDesc,
+            amount: amountNum,
+            category: incomeCategory,
+            created_at: nowIso
+          }
+        ])
+        .select()
+        .maybeSingle();
+
+      const row: MiscIncomeRow = data || {
+        id: `inc-${Date.now()}`,
+        description: cleanDesc,
+        amount: amountNum,
+        category: incomeCategory,
+        created_at: nowIso
+      };
+
+      const nextList = [row, ...miscIncomes];
+      setMiscIncomes(nextList);
+      saveLocalMiscIncome(nextList);
+      setIncomeDesc('');
+      setIncomeAmount('');
+      setStatusBanner(`${incomeCategory} registrado por ${companyConfig.currency} ${amountNum.toFixed(2)}.`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     const amountNum = Number(expenseAmount);
@@ -425,6 +519,7 @@ export default function Cashbox() {
     }
   };
 
+  const totalMiscIncome = miscIncomes.reduce((sum, i) => sum + (Number(i.amount) || 0), 0);
   const totalExpenses = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   const totalSalesFromNotes = salesNotes.reduce((sum, n) => sum + (Number(n.totalAmount) || 0), 0);
 
@@ -461,7 +556,7 @@ export default function Cashbox() {
                 Caja y Ventas — {companyConfig.companyName}
               </h1>
               <p className="text-xs text-gray-500">
-                Emite notas de venta conectadas a clientes e inventario, controla gastos e imprime comprobantes
+                Emite notas de venta, registra ingresos varios / intereses bancarios y gastos, e imprime comprobantes
               </p>
             </div>
           </div>
@@ -544,11 +639,17 @@ export default function Cashbox() {
         )}
 
         {/* Resumen rápido */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div className="bg-white p-4 rounded-xl shadow border border-gray-100">
             <span className="text-xs text-gray-500 block">Notas de Venta Emitidas</span>
             <strong className="text-xl font-extrabold text-emerald-700">
               {companyConfig.currency} {totalSalesFromNotes.toFixed(2)}
+            </strong>
+          </div>
+          <div className="bg-white p-4 rounded-xl shadow border border-gray-100">
+            <span className="text-xs text-gray-500 block">Ingresos Varios / Intereses</span>
+            <strong className="text-xl font-extrabold text-teal-700">
+              {companyConfig.currency} {totalMiscIncome.toFixed(2)}
             </strong>
           </div>
           <div className="bg-white p-4 rounded-xl shadow border border-gray-100">
@@ -838,6 +939,75 @@ export default function Cashbox() {
             </div>
           )}
         </div>
+
+        {/* Registro de Ingresos Varios / Intereses Bancarios */}
+        <form
+          onSubmit={handleAddMiscIncome}
+          className="bg-white p-6 rounded-xl shadow border border-gray-100 space-y-4"
+        >
+          <h2 className="text-lg font-bold text-gray-900 border-b pb-2">
+            Registrar Ingreso Vario / Intereses Bancarios
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Tipo de Ingreso
+              </label>
+              <select
+                value={incomeCategory}
+                onChange={e => setIncomeCategory(e.target.value)}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                <option value="Intereses bancarios">Intereses bancarios</option>
+                <option value="Ingresos varios">Ingresos varios</option>
+                <option value="Reembolsos">Reembolsos</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Descripción / Detalle
+              </label>
+              <input
+                type="text"
+                value={incomeDesc}
+                onChange={e => setIncomeDesc(e.target.value)}
+                placeholder="Ej. Intereses cuenta bancaria / Rendimiento"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Monto ({companyConfig.currency})
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={incomeAmount}
+                onChange={e => setIncomeAmount(e.target.value)}
+                placeholder="0.00"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+
+            <div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-bold"
+              >
+                + Registrar Ingreso
+              </button>
+            </div>
+          </div>
+          {!loading && (
+            <p className="text-xs text-gray-500">
+              Total ingresos varios / intereses: {companyConfig.currency} {totalMiscIncome.toFixed(2)}
+            </p>
+          )}
+        </form>
 
         {/* Registro de Gastos */}
         <form
