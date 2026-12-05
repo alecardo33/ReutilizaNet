@@ -2,10 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 
+interface NamedEntity {
+  id?: string | number;
+  name?: string;
+}
+
 export default function Dashboard() {
   const navigate = useNavigate();
   const [companyName, setCompanyName] = useState('ReutilizaNet');
   const [currency, setCurrency] = useState('Bs.');
+  const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({
     productsCount: 0,
     totalStock: 0,
@@ -19,48 +25,75 @@ export default function Dashboard() {
     loadDashboard();
   }, []);
 
-  const loadDashboard = async () => {
-    const [invRes, supRes, cliRes, salRes, expRes, setRes] = await Promise.all([
-      supabase.from('inventory').select('stock'),
-      supabase.from('suppliers').select('id'),
-      supabase.from('clients').select('id'),
-      supabase.from('sales').select('total_amount'),
-      supabase.from('expenses').select('amount'),
-      supabase.from('company_settings').select('*').eq('id', 1).maybeSingle()
-    ]);
-
-    if (setRes.data) {
-      const s: any = setRes.data;
-      if (s.company_name) setCompanyName(s.company_name);
-      if (s.currency) setCurrency(s.currency);
-    }
-
-    const invRows = Array.isArray(invRes.data) ? invRes.data : [];
-    const totalStock = invRows.reduce((sum, r: any) => sum + (Number(r.stock) || 0), 0);
-
-    let localSups: any[] = [];
-    let localClis: any[] = [];
-    try {
-      localSups = JSON.parse(localStorage.getItem('reutilizanet_suppliers_v1') || '[]');
-    } catch {}
-    try {
-      localClis = JSON.parse(localStorage.getItem('reutilizanet_clients_v1') || '[]');
-    } catch {}
-
-    const dbSups = Array.isArray(supRes.data) ? supRes.data : [];
-    const dbClis = Array.isArray(cliRes.data) ? cliRes.data : [];
-
-    const salesRows = Array.isArray(salRes.data) ? salRes.data : [];
-    const expRows = Array.isArray(expRes.data) ? expRes.data : [];
-
-    setStats({
-      productsCount: invRows.length,
-      totalStock,
-      suppliersCount: Math.max(dbSups.length, localSups.length),
-      clientsCount: Math.max(dbClis.length, localClis.length),
-      salesTotal: salesRows.reduce((sum, r: any) => sum + (Number(r.total_amount) || 0), 0),
-      expensesTotal: expRows.reduce((sum, r: any) => sum + (Number(r.amount) || 0), 0)
+  const mergeUniqueEntities = (dbRows: NamedEntity[], localRows: NamedEntity[]): number => {
+    const merged = [...dbRows];
+    localRows.forEach(loc => {
+      const locId = String(loc?.id ?? '').trim();
+      const locName = String(loc?.name ?? '').trim().toLowerCase();
+      const alreadyExists = merged.some(dbItem => {
+        const dbId = String(dbItem?.id ?? '').trim();
+        const dbName = String(dbItem?.name ?? '').trim().toLowerCase();
+        return (locId !== '' && dbId === locId) || (locName !== '' && dbName === locName);
+      });
+      if (!alreadyExists) {
+        merged.push(loc);
+      }
     });
+    return merged.length;
+  };
+
+  const loadLocalArray = (key: string): NamedEntity[] => {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const loadDashboard = async () => {
+    setLoading(true);
+    try {
+      const [invRes, supRes, cliRes, salRes, expRes, setRes] = await Promise.all([
+        supabase.from('inventory').select('stock'),
+        supabase.from('suppliers').select('id, name'),
+        supabase.from('clients').select('id, name'),
+        supabase.from('sales').select('total_amount'),
+        supabase.from('expenses').select('amount'),
+        supabase.from('company_settings').select('*').eq('id', 1).maybeSingle()
+      ]);
+
+      if (!setRes.error && setRes.data) {
+        const s: any = setRes.data;
+        if (s.company_name) setCompanyName(s.company_name);
+        if (s.currency) setCurrency(s.currency);
+      }
+
+      const invRows = !invRes.error && Array.isArray(invRes.data) ? invRes.data : [];
+      const totalStock = invRows.reduce((sum, r: any) => sum + (Number(r.stock) || 0), 0);
+
+      const localSups = loadLocalArray('reutilizanet_suppliers_v1');
+      const localClis = loadLocalArray('reutilizanet_clients_v1');
+
+      const dbSups = !supRes.error && Array.isArray(supRes.data) ? supRes.data : [];
+      const dbClis = !cliRes.error && Array.isArray(cliRes.data) ? cliRes.data : [];
+
+      const salesRows = !salRes.error && Array.isArray(salRes.data) ? salRes.data : [];
+      const expRows = !expRes.error && Array.isArray(expRes.data) ? expRes.data : [];
+
+      setStats({
+        productsCount: invRows.length,
+        totalStock,
+        suppliersCount: mergeUniqueEntities(dbSups, localSups),
+        clientsCount: mergeUniqueEntities(dbClis, localClis),
+        salesTotal: salesRows.reduce((sum, r: any) => sum + (Number(r.total_amount) || 0), 0),
+        expensesTotal: expRows.reduce((sum, r: any) => sum + (Number(r.amount) || 0), 0)
+      });
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleLogout = async () => {
@@ -73,7 +106,7 @@ export default function Dashboard() {
       title: 'Productos e Inventario',
       desc: 'Catálogo de equipos, stock, números de serie y notas de compra imprimibles.',
       path: '/inventory',
-      badge: `${stats.totalStock} unidades`,
+      badge: `${stats.totalStock} und. (${stats.productsCount} ítems)`,
       btnClass: 'bg-blue-600 hover:bg-blue-700'
     },
     {
@@ -131,6 +164,10 @@ export default function Dashboard() {
             Cerrar Sesión
           </button>
         </div>
+
+        {loading && (
+          <div className="text-xs text-gray-500 px-1">Actualizando indicadores del panel...</div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {modules.map(mod => (

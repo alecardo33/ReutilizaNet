@@ -36,6 +36,7 @@ interface CompletedSaleNote {
   clientName: string;
   clientNitCi?: string;
   paymentMethod: string;
+  paymentCondition?: 'Contado' | 'Crédito Pendiente';
   amountPaid: number;
   totalAmount: number;
   pendingBalance: number;
@@ -60,6 +61,7 @@ interface CompanyConfig {
   currency: string;
   qrCodeUrl: string;
   bankDetails: string;
+  warrantyNotes: string;
 }
 
 const LOCAL_CLIENTS_KEY = 'reutilizanet_clients_v1';
@@ -109,7 +111,8 @@ export default function Cashbox() {
     logoUrl: '',
     currency: 'Bs.',
     qrCodeUrl: '',
-    bankDetails: ''
+    bankDetails: '',
+    warrantyNotes: ''
   });
 
   useEffect(() => {
@@ -201,8 +204,9 @@ export default function Cashbox() {
           phone: s.phone || '',
           logoUrl: s.logo_url || '',
           currency: s.currency || 'Bs.',
-          qrCodeUrl: s.qr_code_url || '',
-          bankDetails: s.bank_details || ''
+          qrCodeUrl: s.qr_code_url || s.qr_url || '',
+          bankDetails: s.bank_details || '',
+          warrantyNotes: s.warranty_notes || ''
         });
       }
 
@@ -323,6 +327,11 @@ export default function Cashbox() {
             ? `${paymentMethod} (Crédito — Pagado: ${computedPaid.toFixed(2)} / Saldo: ${computedPending.toFixed(2)})`
             : paymentMethod;
 
+        const linePaidShare =
+          totalSaleAmount > 0
+            ? Number(((line.subtotal / totalSaleAmount) * computedPaid).toFixed(2))
+            : line.subtotal;
+
         await supabase.from('sales').insert([
           {
             product_id: line.productId,
@@ -330,7 +339,9 @@ export default function Cashbox() {
             quantity: line.quantity,
             unit_price: line.unitPrice,
             total_amount: line.subtotal,
+            amount_paid: linePaidShare,
             customer: cleanClient,
+            client_name: cleanClient,
             payment_method: methodLabel,
             created_at: nowIso
           }
@@ -345,6 +356,7 @@ export default function Cashbox() {
         clientName: cleanClient,
         clientNitCi: clientNitCi.trim(),
         paymentMethod,
+        paymentCondition,
         amountPaid: computedPaid,
         totalAmount: Number(totalSaleAmount.toFixed(2)),
         pendingBalance: computedPending,
@@ -575,7 +587,7 @@ export default function Cashbox() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 bg-gray-50 p-4 rounded-lg border">
+          <div className="grid grid-cols-1 md:grid-cols-6 gap-3 bg-gray-50 p-4 rounded-lg border">
             <div>
               <label className="block text-xs font-bold text-indigo-900 mb-1">
                 N° Nota de Venta
@@ -644,6 +656,19 @@ export default function Cashbox() {
                 <option value="QR / Transferencia">QR / Transferencia</option>
                 <option value="Tarjeta">Tarjeta</option>
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Observaciones / Garantía
+              </label>
+              <input
+                type="text"
+                value={saleNotesText}
+                onChange={e => setSaleNotesText(e.target.value)}
+                placeholder="Opcional"
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              />
             </div>
           </div>
 
@@ -766,9 +791,7 @@ export default function Cashbox() {
 
               <div className="flex flex-wrap justify-between items-center bg-gray-50 p-4 border-t gap-3">
                 <div className="flex flex-wrap items-center gap-3 text-sm">
-                  <span>
-                    Condición:
-                  </span>
+                  <span>Condición:</span>
                   <select
                     value={paymentCondition}
                     onChange={e =>
@@ -976,6 +999,9 @@ export default function Cashbox() {
                   {companyConfig.address && (
                     <p className="text-xs text-gray-600">{companyConfig.address}</p>
                   )}
+                  {companyConfig.phone && (
+                    <p className="text-xs text-gray-600">Tel: {companyConfig.phone}</p>
+                  )}
                 </div>
                 <div className="text-right">
                   <span className="inline-block bg-gray-900 text-white text-xs font-bold px-3 py-1 rounded uppercase">
@@ -998,9 +1024,19 @@ export default function Cashbox() {
                   <span className="font-bold">NIT/CI:</span>{' '}
                   {activeSaleNote.clientNitCi || '—'}
                 </div>
-                <div className="col-span-2">
+                <div>
                   <span className="font-bold">Pago:</span> {activeSaleNote.paymentMethod}
                 </div>
+                <div>
+                  <span className="font-bold">Condición:</span>{' '}
+                  {activeSaleNote.paymentCondition ||
+                    (activeSaleNote.pendingBalance > 0.009 ? 'Crédito Pendiente' : 'Contado')}
+                </div>
+                {activeSaleNote.notes && (
+                  <div className="col-span-2">
+                    <span className="font-bold">Observaciones:</span> {activeSaleNote.notes}
+                  </div>
+                )}
               </div>
 
               <table className="w-full text-left border-collapse border border-gray-300 text-xs">
@@ -1032,6 +1068,26 @@ export default function Cashbox() {
                   ))}
                 </tbody>
                 <tfoot>
+                  {activeSaleNote.pendingBalance > 0.009 && (
+                    <>
+                      <tr className="bg-gray-50 font-bold">
+                        <td colSpan={3} className="p-2 border-r border-gray-300 text-right">
+                          Pagado / A cuenta:
+                        </td>
+                        <td className="p-2 text-right text-emerald-700">
+                          {companyConfig.currency} {Number(activeSaleNote.amountPaid || 0).toFixed(2)}
+                        </td>
+                      </tr>
+                      <tr className="bg-amber-50 font-bold">
+                        <td colSpan={3} className="p-2 border-r border-gray-300 text-right text-amber-900">
+                          Saldo Pendiente:
+                        </td>
+                        <td className="p-2 text-right text-amber-800">
+                          {companyConfig.currency} {Number(activeSaleNote.pendingBalance || 0).toFixed(2)}
+                        </td>
+                      </tr>
+                    </>
+                  )}
                   <tr className="bg-gray-100 border-t-2 border-gray-800 font-extrabold text-sm">
                     <td colSpan={3} className="p-2 border-r border-gray-300 text-right uppercase">
                       Total:
@@ -1042,6 +1098,28 @@ export default function Cashbox() {
                   </tr>
                 </tfoot>
               </table>
+
+              {(companyConfig.bankDetails || companyConfig.qrCodeUrl) && (
+                <div className="bg-blue-50/60 border border-blue-200 rounded p-3 text-xs text-gray-700 space-y-2">
+                  <p className="font-bold text-blue-900 uppercase">Datos para Transferencia / Pago QR:</p>
+                  {companyConfig.bankDetails && <p>{companyConfig.bankDetails}</p>}
+                  {companyConfig.qrCodeUrl && (
+                    <div className="flex justify-center pt-1">
+                      <img
+                        src={companyConfig.qrCodeUrl}
+                        alt="Código QR de Pago"
+                        className="w-32 h-32 object-contain bg-white p-1 border rounded"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {companyConfig.warrantyNotes && (
+                <div className="border-t pt-2 text-[11px] text-gray-600">
+                  <span className="font-bold">Garantía:</span> {companyConfig.warrantyNotes}
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-4 mt-4 border-t no-print-sale-note">

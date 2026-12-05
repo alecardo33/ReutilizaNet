@@ -478,6 +478,14 @@ export default function Inventory() {
     return currentList;
   };
 
+  const deletePurchaseRowsInSupabase = async (note: PurchaseNote) => {
+    await supabase.from('purchases').delete().eq('id', note.id);
+    if (note.noteNumber) {
+      await supabase.from('purchases').delete().eq('note_id', note.noteNumber);
+      await supabase.from('purchases').delete().eq('note_number', note.noteNumber);
+    }
+  };
+
   const handleDeletePurchaseNote = async (note: PurchaseNote, revertStock = true) => {
     const labelNum = note.noteNumber || note.id;
     const confirmMsg = revertStock
@@ -504,7 +512,7 @@ export default function Inventory() {
         setItems(updatedItems);
       }
 
-      await supabase.from('purchases').delete().eq('id', note.id);
+      await deletePurchaseRowsInSupabase(note);
 
       const remainingNotes = purchaseNotes.filter(n => n.id !== note.id);
       setPurchaseNotes(remainingNotes);
@@ -586,6 +594,7 @@ export default function Inventory() {
             -Math.abs(Number(oldItem.quantity) || 0)
           );
         }
+        await deletePurchaseRowsInSupabase(originalNoteBeforeEdit);
       }
 
       for (const line of draftLines) {
@@ -610,33 +619,31 @@ export default function Inventory() {
           createdProductNames.push(line.itemName);
         }
 
-        if (!isEditing) {
-          const lineSubtotal = Number((line.quantity * line.unitCost).toFixed(2));
-          const linePaidShare =
-            draftTotal > 0
-              ? Number(((lineSubtotal / draftTotal) * computedPaidAmount).toFixed(2))
-              : lineSubtotal;
+        const lineSubtotal = Number((line.quantity * line.unitCost).toFixed(2));
+        const linePaidShare =
+          draftTotal > 0
+            ? Number(((lineSubtotal / draftTotal) * computedPaidAmount).toFixed(2))
+            : lineSubtotal;
 
-          await supabase.from('purchases').insert([
-            {
-              item_name: line.itemName,
-              category: line.category,
-              condition: line.condition,
-              supplier: cleanSupplier,
-              quantity: line.quantity,
-              unit_cost: line.unitCost,
-              price: line.salePrice,
-              total_cost: lineSubtotal,
-              amount_paid: linePaidShare,
-              payment_status: paymentStatus,
-              serial_number: line.serialNumber || null,
-              notes: [`Nota N° ${cleanNoteNum}`, noteObservations.trim()]
-                .filter(Boolean)
-                .join(' — '),
-              created_at: nowIso
-            }
-          ]);
-        }
+        await supabase.from('purchases').insert([
+          {
+            item_name: line.itemName,
+            category: line.category,
+            condition: line.condition,
+            supplier: cleanSupplier,
+            quantity: line.quantity,
+            unit_cost: line.unitCost,
+            price: line.salePrice,
+            total_cost: lineSubtotal,
+            amount_paid: linePaidShare,
+            payment_status: paymentStatus,
+            serial_number: line.serialNumber || null,
+            notes: [`Nota N° ${cleanNoteNum}`, noteObservations.trim()]
+              .filter(Boolean)
+              .join(' — '),
+            created_at: nowIso
+          }
+        ]);
       }
 
       setItems(updatedItemsList);
@@ -677,7 +684,7 @@ export default function Inventory() {
           : '';
       setStatusBanner(
         isEditing
-          ? `Nota de compra N° ${cleanNoteNum} actualizada y stock recalculado.${createdMsg}`
+          ? `Nota de compra N° ${cleanNoteNum} actualizada, compras sincronizadas y stock recalculado.${createdMsg}`
           : `Nota de compra N° ${cleanNoteNum} guardada y stock actualizado.${createdMsg}`
       );
 
