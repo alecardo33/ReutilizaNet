@@ -74,7 +74,6 @@ interface CompanyConfig {
 
 const LOCAL_CLIENTS_KEY = 'reutilizanet_clients_v1';
 const LOCAL_SALES_NOTES_KEY = 'reutilizanet_sales_notes_v1';
-const LOCAL_MISC_INCOME_KEY = 'reutilizanet_misc_income_v1';
 
 export default function Cashbox() {
   const navigate = useNavigate();
@@ -96,7 +95,7 @@ export default function Cashbox() {
   const [amountPaidInput, setAmountPaidInput] = useState('');
   const [saleNotesText, setSaleNotesText] = useState('');
 
-  // Selección de producto para agregar a la nota de venta
+  // Selección de producto o servicio para agregar a la nota de venta
   const [selectedProductId, setSelectedProductId] = useState('');
   const [saleQty, setSaleQty] = useState('1');
   const [saleUnitPrice, setSaleUnitPrice] = useState('');
@@ -178,25 +177,6 @@ export default function Cashbox() {
     }
   };
 
-  const loadLocalMiscIncome = (): MiscIncomeRow[] => {
-    try {
-      const raw = localStorage.getItem(LOCAL_MISC_INCOME_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  };
-
-  const saveLocalMiscIncome = (rows: MiscIncomeRow[]) => {
-    try {
-      localStorage.setItem(LOCAL_MISC_INCOME_KEY, JSON.stringify(rows));
-    } catch {
-      // Ignorar error de almacenamiento
-    }
-  };
-
   const loadInitialData = async () => {
     setLoading(true);
     try {
@@ -204,7 +184,11 @@ export default function Cashbox() {
         supabase.from('inventory').select('*').order('name', { ascending: true }),
         supabase.from('clients').select('id, name, nit_ci, phone').order('name', { ascending: true }),
         supabase.from('expenses').select('*').order('created_at', { ascending: false }),
-        supabase.from('other_incomes').select('*').order('created_at', { ascending: false }),
+        supabase
+          .from('sales')
+          .select('id, product_name, customer, total_amount, total, created_at')
+          .is('inventory_id', null)
+          .order('created_at', { ascending: false }),
         supabase.from('company_settings').select('*').eq('id', 1).maybeSingle()
       ]);
 
@@ -230,17 +214,16 @@ export default function Cashbox() {
         setExpenses(expRes.data);
       }
 
-      const localInc = loadLocalMiscIncome();
       if (!incRes.error && Array.isArray(incRes.data)) {
-        const mergedInc = [...incRes.data];
-        localInc.forEach(li => {
-          if (!mergedInc.some(m => String(m.id) === String(li.id))) {
-            mergedInc.unshift(li);
-          }
-        });
-        setMiscIncomes(mergedInc);
-      } else {
-        setMiscIncomes(localInc);
+        setMiscIncomes(
+          incRes.data.map((row: any) => ({
+            id: String(row.id),
+            description: row.product_name || row.customer || 'Ingreso vario',
+            amount: Number(row.total_amount ?? row.total ?? 0) || 0,
+            category: row.customer || 'Ingreso vario',
+            created_at: row.created_at
+          }))
+        );
       }
 
       if (!settingsRes.error && settingsRes.data) {
@@ -281,7 +264,7 @@ export default function Cashbox() {
     const found = items.find(i => String(i.id) === String(prodId));
     if (found) {
       setSaleUnitPrice(String(found.price ?? ''));
-      setSaleSerialNumber(found.serial_number || '');
+      setSaleSerialNumber(found.category === 'Servicios' ? '' : found.serial_number || '');
     } else {
       setSaleUnitPrice('');
       setSaleSerialNumber('');
@@ -292,18 +275,20 @@ export default function Cashbox() {
     e.preventDefault();
     const found = items.find(i => String(i.id) === String(selectedProductId));
     if (!found) {
-      alert('Selecciona un producto del inventario.');
+      alert('Selecciona un producto o servicio del inventario.');
       return;
     }
 
     const qty = Math.max(1, Number(saleQty) || 0);
-    const currentInDraft = draftItems
-      .filter(d => d.productId === found.id)
-      .reduce((acc, d) => acc + d.quantity, 0);
+    if (found.category !== 'Servicios') {
+      const currentInDraft = draftItems
+        .filter(d => d.productId === found.id)
+        .reduce((acc, d) => acc + d.quantity, 0);
 
-    if (qty + currentInDraft > Number(found.stock || 0)) {
-      alert(`Stock insuficiente para "${found.name}". Disponible: ${found.stock}.`);
-      return;
+      if (qty + currentInDraft > Number(found.stock || 0)) {
+        alert(`Stock insuficiente para "${found.name}". Disponible: ${found.stock}.`);
+        return;
+      }
     }
 
     const unitPrice = saleUnitPrice !== '' ? Number(saleUnitPrice) : Number(found.price || 0);
@@ -319,7 +304,8 @@ export default function Cashbox() {
       quantity: qty,
       unitPrice,
       subtotal: Number((qty * unitPrice).toFixed(2)),
-      serialNumber: saleSerialNumber.trim() || found.serial_number || ''
+      serialNumber:
+        found.category === 'Servicios' ? '' : saleSerialNumber.trim() || found.serial_number || ''
     };
 
     setDraftItems(prev => [...prev, newEntry]);
@@ -343,7 +329,7 @@ export default function Cashbox() {
 
   const handleRegisterSale = async () => {
     if (draftItems.length === 0) {
-      alert('Agrega al menos un producto a la nota de venta.');
+      alert('Agrega al menos un producto o servicio a la nota de venta.');
       return;
     }
 
@@ -358,7 +344,7 @@ export default function Cashbox() {
 
       for (const line of draftItems) {
         const idx = updatedInv.findIndex(i => String(i.id) === String(line.productId));
-        if (idx >= 0) {
+        if (idx >= 0 && updatedInv[idx].category !== 'Servicios') {
           const currentStock = Number(updatedInv[idx].stock || 0);
           const nextStock = Math.max(0, currentStock - line.quantity);
 
@@ -382,14 +368,17 @@ export default function Cashbox() {
 
         await supabase.from('sales').insert([
           {
-            product_id: line.productId,
+            inventory_id: line.productId,
             product_name: line.productName,
             quantity: line.quantity,
-            unit_price: line.unitPrice,
+            unit_cost: line.unitPrice,
             total_amount: line.subtotal,
+            total: line.subtotal,
             amount_paid: linePaidShare,
             customer: cleanClient,
             client_name: cleanClient,
+            customer_name: cleanClient,
+            serial_number: line.serialNumber || null,
             payment_method: methodLabel,
             created_at: nowIso
           }
@@ -417,7 +406,7 @@ export default function Cashbox() {
       saveLocalSalesNotes(nextNotes);
       setActiveSaleNote(completedNote);
 
-      setStatusBanner(`Nota de venta ${cleanNoteNum} registrada y stock descontado.`);
+      setStatusBanner(`Nota de venta ${cleanNoteNum} registrada y stock actualizado.`);
       setDraftItems([]);
       setClientName('');
       setClientNitCi('');
@@ -445,29 +434,35 @@ export default function Cashbox() {
     try {
       const nowIso = new Date().toISOString();
       const { data } = await supabase
-        .from('other_incomes')
+        .from('sales')
         .insert([
           {
-            description: cleanDesc,
-            amount: amountNum,
-            category: incomeCategory,
+            inventory_id: null,
+            product_name: cleanDesc,
+            customer: incomeCategory,
+            client_name: incomeCategory,
+            customer_name: incomeCategory,
+            payment_method: 'Banco / Caja',
+            quantity: 1,
+            unit_cost: 0,
+            total_amount: amountNum,
+            total: amountNum,
+            amount_paid: amountNum,
             created_at: nowIso
           }
         ])
-        .select()
+        .select('id, product_name, customer, total_amount, total, created_at')
         .maybeSingle();
 
-      const row: MiscIncomeRow = data || {
-        id: `inc-${Date.now()}`,
-        description: cleanDesc,
-        amount: amountNum,
-        category: incomeCategory,
-        created_at: nowIso
+      const row: MiscIncomeRow = {
+        id: data?.id ? String(data.id) : `inc-${Date.now()}`,
+        description: data?.product_name || cleanDesc,
+        amount: Number(data?.total_amount ?? data?.total ?? amountNum) || amountNum,
+        category: data?.customer || incomeCategory,
+        created_at: data?.created_at || nowIso
       };
 
-      const nextList = [row, ...miscIncomes];
-      setMiscIncomes(nextList);
-      saveLocalMiscIncome(nextList);
+      setMiscIncomes(prev => [row, ...prev]);
       setIncomeDesc('');
       setIncomeAmount('');
       setStatusBanner(`${incomeCategory} registrado por ${companyConfig.currency} ${amountNum.toFixed(2)}.`);
@@ -556,7 +551,7 @@ export default function Cashbox() {
                 Caja y Ventas — {companyConfig.companyName}
               </h1>
               <p className="text-xs text-gray-500">
-                Emite notas de venta, registra ingresos varios / intereses bancarios y gastos, e imprime comprobantes
+                Emite notas de venta (equipos y servicios), registra ingresos varios / intereses bancarios y gastos, e imprime comprobantes
               </p>
             </div>
           </div>
@@ -674,7 +669,7 @@ export default function Cashbox() {
                 Nueva Nota de Venta
               </h2>
               <p className="text-xs text-gray-500">
-                Selecciona o escribe un cliente registrado y agrega productos con descuento automático de stock
+                Selecciona o escribe un cliente registrado y agrega productos o servicios (los servicios no descuentan stock)
               </p>
             </div>
             {salesNotes.length > 0 && (
@@ -779,20 +774,22 @@ export default function Cashbox() {
           >
             <div className="md:col-span-5">
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Producto del Inventario
+                Producto o Servicio del Inventario
               </label>
               <select
                 value={selectedProductId}
                 onChange={e => handleSelectProduct(e.target.value)}
                 className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
               >
-                <option value="">-- Selecciona un producto --</option>
+                <option value="">-- Selecciona un producto o servicio --</option>
                 {items
-                  .filter(i => Number(i.stock || 0) > 0)
+                  .filter(i => i.category === 'Servicios' || Number(i.stock || 0) > 0)
                   .map(prod => (
                     <option key={prod.id} value={prod.id}>
-                      {prod.name} (Stock: {prod.stock} — {companyConfig.currency}{' '}
-                      {Number(prod.price || 0).toFixed(2)})
+                      {prod.name}{' '}
+                      {prod.category === 'Servicios'
+                        ? `(Servicio — ${companyConfig.currency} ${Number(prod.price || 0).toFixed(2)})`
+                        : `(Stock: ${prod.stock} — ${companyConfig.currency} ${Number(prod.price || 0).toFixed(2)})`}
                     </option>
                   ))}
               </select>
@@ -852,7 +849,7 @@ export default function Cashbox() {
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-gray-100 border-b text-xs uppercase text-gray-600">
-                    <th className="p-2.5">Producto</th>
+                    <th className="p-2.5">Producto / Servicio</th>
                     <th className="p-2.5">N° Serie</th>
                     <th className="p-2.5 text-center">Cant.</th>
                     <th className="p-2.5 text-right">P. Unit.</th>
@@ -1213,7 +1210,7 @@ export default function Cashbox() {
                 <thead>
                   <tr className="bg-gray-100 border-b border-gray-300 font-bold uppercase">
                     <th className="p-2 border-r border-gray-300 text-center">Cant.</th>
-                    <th className="p-2 border-r border-gray-300">Producto</th>
+                    <th className="p-2 border-r border-gray-300">Producto / Servicio</th>
                     <th className="p-2 border-r border-gray-300 text-right">P. Unit.</th>
                     <th className="p-2 text-right">Subtotal</th>
                   </tr>

@@ -66,6 +66,14 @@ interface CompanyConfig {
 
 const LOCAL_PURCHASE_NOTES_KEY = 'reutilizanet_purchase_notes_v1';
 const LOCAL_SUPPLIERS_KEY = 'reutilizanet_suppliers_v1';
+const BASE_CATEGORIES = [
+  'Laptops',
+  'PCs de Escritorio',
+  'Monitores',
+  'Componentes',
+  'Periféricos',
+  'Servicios'
+];
 
 export default function Inventory() {
   const navigate = useNavigate();
@@ -76,18 +84,15 @@ export default function Inventory() {
   const [loading, setLoading] = useState(true);
   const [statusBanner, setStatusBanner] = useState('');
 
-  // Si editingNoteId tiene valor, el formulario está editando/corrigiendo esa nota existente
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [originalNoteBeforeEdit, setOriginalNoteBeforeEdit] = useState<PurchaseNote | null>(null);
 
-  // Datos generales de la Nota de Compra
   const [noteNumber, setNoteNumber] = useState('NC-0001');
   const [supplier, setSupplier] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<'Pagado' | 'Crédito Pendiente'>('Pagado');
   const [amountPaidInput, setAmountPaidInput] = useState('');
   const [noteObservations, setNoteObservations] = useState('');
 
-  // Línea actual para agregar a la nota
   const [selectedExistingId, setSelectedExistingId] = useState('');
   const [lineName, setLineName] = useState('');
   const [lineCategory, setLineCategory] = useState('Laptops');
@@ -97,11 +102,9 @@ export default function Inventory() {
   const [linePrice, setLinePrice] = useState('');
   const [lineSerial, setLineSerial] = useState('');
 
-  // Ítems cargados en la nota actual
   const [draftLines, setDraftLines] = useState<PurchaseDraftLine[]>([]);
   const [savingNote, setSavingNote] = useState(false);
 
-  // Historial y modal imprimible de notas de compra
   const [purchaseNotes, setPurchaseNotes] = useState<PurchaseNote[]>([]);
   const [noteSearch, setNoteSearch] = useState('');
   const [activePurchaseNote, setActivePurchaseNote] = useState<PurchaseNote | null>(null);
@@ -295,10 +298,20 @@ export default function Inventory() {
     if (found) {
       setLineName(found.name);
       setLineCategory(found.category || 'Laptops');
-      setLineCondition(found.condition || 'Medio uso');
+      setLineCondition(found.condition || (found.category === 'Servicios' ? 'Servicio' : 'Medio uso'));
       setLineCost(String(found.cost ?? ''));
       setLinePrice(String(found.price ?? ''));
       setLineSerial(found.serial_number || '');
+    }
+  };
+
+  const handleLineCategoryChange = (nextCategory: string) => {
+    setLineCategory(nextCategory);
+    if (nextCategory === 'Servicios') {
+      setLineCondition('Servicio');
+      setLineSerial('');
+    } else if (lineCondition === 'Servicio') {
+      setLineCondition('Medio uso');
     }
   };
 
@@ -310,7 +323,7 @@ export default function Inventory() {
     const price = Number(linePrice) || 0;
 
     if (!cleanName) {
-      alert('Escribe o selecciona el nombre del producto.');
+      alert('Escribe o selecciona el nombre del producto o servicio.');
       return;
     }
     if (qty <= 0) {
@@ -330,11 +343,11 @@ export default function Inventory() {
       tempId: `line-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       itemName: cleanName,
       category: lineCategory,
-      condition: lineCondition,
+      condition: lineCategory === 'Servicios' ? 'Servicio' : lineCondition,
       quantity: qty,
       unitCost: cost,
       salePrice: price,
-      serialNumber: lineSerial.trim(),
+      serialNumber: lineCategory === 'Servicios' ? '' : lineSerial.trim(),
       isNewProduct: !existsInCatalog
     };
 
@@ -377,7 +390,7 @@ export default function Inventory() {
         tempId: `edit-${note.id}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         itemName: it.name,
         category: it.category || 'Laptops',
-        condition: it.condition || 'Medio uso',
+        condition: it.condition || (it.category === 'Servicios' ? 'Servicio' : 'Medio uso'),
         quantity: Number(it.quantity) || 1,
         unitCost: Number(it.unitCost) || 0,
         salePrice: Number(it.salePrice) || 0,
@@ -402,6 +415,7 @@ export default function Inventory() {
       serialNumber?: string;
     }
   ): Promise<InventoryItem[]> => {
+    const isService = fallbackMeta?.category === 'Servicios';
     const cleanLower = productName.trim().toLowerCase();
     const matchIndex = currentList.findIndex(
       i => i.name.trim().toLowerCase() === cleanLower
@@ -409,7 +423,10 @@ export default function Inventory() {
 
     if (matchIndex >= 0) {
       const existingProd = currentList[matchIndex];
-      const nextStock = Math.max(0, Number(existingProd.stock || 0) + deltaQty);
+      const itemIsService = existingProd.category === 'Servicios' || isService;
+      const nextStock = itemIsService
+        ? 0
+        : Math.max(0, Number(existingProd.stock || 0) + deltaQty);
       const nextCost =
         fallbackMeta?.cost && fallbackMeta.cost > 0
           ? fallbackMeta.cost
@@ -418,12 +435,15 @@ export default function Inventory() {
         fallbackMeta?.price && fallbackMeta.price > 0
           ? fallbackMeta.price
           : Number(existingProd.price || 0);
-      const nextSerial = fallbackMeta?.serialNumber || existingProd.serial_number;
+      const nextSerial = itemIsService
+        ? undefined
+        : fallbackMeta?.serialNumber || existingProd.serial_number;
 
       const updateFields: any = {
         stock: nextStock,
         cost: nextCost,
-        price: nextPrice
+        price: nextPrice,
+        category: fallbackMeta?.category || existingProd.category
       };
       if (nextSerial) {
         updateFields.serial_number = nextSerial;
@@ -447,15 +467,15 @@ export default function Inventory() {
       const insertPayload: any = {
         name: productName.trim(),
         category: fallbackMeta?.category || 'Laptops',
-        condition: fallbackMeta?.condition || 'Medio uso',
+        condition: isService ? 'Servicio' : fallbackMeta?.condition || 'Medio uso',
         cost: fallbackMeta?.cost || 0,
         price:
           fallbackMeta?.price && fallbackMeta.price > 0
             ? fallbackMeta.price
             : Number(((fallbackMeta?.cost || 0) * 1.25).toFixed(2)),
-        stock: deltaQty
+        stock: isService ? 0 : deltaQty
       };
-      if (fallbackMeta?.serialNumber) {
+      if (!isService && fallbackMeta?.serialNumber) {
         insertPayload.serial_number = fallbackMeta.serialNumber;
       }
 
@@ -488,12 +508,14 @@ export default function Inventory() {
 
   const handleDeletePurchaseNote = async (note: PurchaseNote, revertStock = true) => {
     const labelNum = note.noteNumber || note.id;
-    const confirmMsg = revertStock
-      ? `¿Eliminar la nota de compra N° ${labelNum} y descontar ${note.items.reduce(
-          (acc, i) => acc + i.quantity,
-          0
-        )} unidad(es) del inventario?`
-      : `¿Eliminar la nota de compra N° ${labelNum} SIN modificar el stock actual del inventario?`;
+    const stockItemsCount = note.items
+      .filter(i => i.category !== 'Servicios')
+      .reduce((acc, i) => acc + i.quantity, 0);
+
+    const confirmMsg =
+      revertStock && stockItemsCount > 0
+        ? `¿Eliminar la nota de compra N° ${labelNum} y descontar ${stockItemsCount} unidad(es) del inventario?`
+        : `¿Eliminar la nota de compra N° ${labelNum} SIN modificar el stock actual del inventario?`;
 
     if (!window.confirm(confirmMsg)) return;
 
@@ -503,11 +525,14 @@ export default function Inventory() {
       let updatedItems = [...items];
       if (revertStock) {
         for (const it of note.items) {
-          updatedItems = await adjustInventoryStockByDelta(
-            updatedItems,
-            it.name,
-            -Math.abs(Number(it.quantity) || 0)
-          );
+          if (it.category !== 'Servicios') {
+            updatedItems = await adjustInventoryStockByDelta(
+              updatedItems,
+              it.name,
+              -Math.abs(Number(it.quantity) || 0),
+              { category: it.category }
+            );
+          }
         }
         setItems(updatedItems);
       }
@@ -528,9 +553,9 @@ export default function Inventory() {
       }
 
       setStatusBanner(
-        revertStock
+        revertStock && stockItemsCount > 0
           ? `Nota de compra N° ${labelNum} eliminada y stock ajustado en inventario.`
-          : `Nota de compra N° ${labelNum} eliminada sin modificar inventario.`
+          : `Nota de compra N° ${labelNum} eliminada.`
       );
     } finally {
       setSavingNote(false);
@@ -557,7 +582,7 @@ export default function Inventory() {
 
   const handleSavePurchaseNote = async () => {
     if (draftLines.length === 0) {
-      alert('Agrega al menos un producto a la nota de compra.');
+      alert('Agrega al menos un producto o servicio a la nota de compra.');
       return;
     }
 
@@ -588,11 +613,14 @@ export default function Inventory() {
 
       if (isEditing && originalNoteBeforeEdit) {
         for (const oldItem of originalNoteBeforeEdit.items) {
-          updatedItemsList = await adjustInventoryStockByDelta(
-            updatedItemsList,
-            oldItem.name,
-            -Math.abs(Number(oldItem.quantity) || 0)
-          );
+          if (oldItem.category !== 'Servicios') {
+            updatedItemsList = await adjustInventoryStockByDelta(
+              updatedItemsList,
+              oldItem.name,
+              -Math.abs(Number(oldItem.quantity) || 0),
+              { category: oldItem.category }
+            );
+          }
         }
         await deletePurchaseRowsInSupabase(originalNoteBeforeEdit);
       }
@@ -605,10 +633,10 @@ export default function Inventory() {
         updatedItemsList = await adjustInventoryStockByDelta(
           updatedItemsList,
           line.itemName,
-          Number(line.quantity),
+          line.category === 'Servicios' ? 0 : Number(line.quantity),
           {
             category: line.category,
-            condition: line.condition,
+            condition: line.category === 'Servicios' ? 'Servicio' : line.condition,
             cost: line.unitCost,
             price: line.salePrice,
             serialNumber: line.serialNumber
@@ -629,7 +657,7 @@ export default function Inventory() {
           {
             item_name: line.itemName,
             category: line.category,
-            condition: line.condition,
+            condition: line.category === 'Servicios' ? 'Servicio' : line.condition,
             supplier: cleanSupplier,
             quantity: line.quantity,
             unit_cost: line.unitCost,
@@ -637,7 +665,7 @@ export default function Inventory() {
             total_cost: lineSubtotal,
             amount_paid: linePaidShare,
             payment_status: paymentStatus,
-            serial_number: line.serialNumber || null,
+            serial_number: line.category === 'Servicios' ? null : line.serialNumber || null,
             notes: [`Nota N° ${cleanNoteNum}`, noteObservations.trim()]
               .filter(Boolean)
               .join(' — '),
@@ -661,12 +689,12 @@ export default function Inventory() {
         items: draftLines.map(l => ({
           name: l.itemName,
           category: l.category,
-          condition: l.condition,
+          condition: l.category === 'Servicios' ? 'Servicio' : l.condition,
           quantity: l.quantity,
           unitCost: l.unitCost,
           salePrice: l.salePrice,
           subtotal: Number((l.quantity * l.unitCost).toFixed(2)),
-          serialNumber: l.serialNumber
+          serialNumber: l.category === 'Servicios' ? '' : l.serialNumber
         }))
       };
 
@@ -680,12 +708,12 @@ export default function Inventory() {
 
       const createdMsg =
         createdProductNames.length > 0
-          ? ` (Productos nuevos creados: ${createdProductNames.join(', ')})`
+          ? ` (Nuevos en catálogo: ${createdProductNames.join(', ')})`
           : '';
       setStatusBanner(
         isEditing
-          ? `Nota de compra N° ${cleanNoteNum} actualizada, compras sincronizadas y stock recalculado.${createdMsg}`
-          : `Nota de compra N° ${cleanNoteNum} guardada y stock actualizado.${createdMsg}`
+          ? `Nota de compra N° ${cleanNoteNum} actualizada y stock recalculado.${createdMsg}`
+          : `Nota de compra N° ${cleanNoteNum} guardada y catálogo actualizado.${createdMsg}`
       );
 
       cancelEditingNote(updatedNotes);
@@ -725,11 +753,7 @@ export default function Inventory() {
 
   const categories = Array.from(
     new Set([
-      'Laptops',
-      'PCs de Escritorio',
-      'Monitores',
-      'Componentes',
-      'Periféricos',
+      ...BASE_CATEGORIES,
       ...items.map(i => i.category).filter(Boolean)
     ])
   );
@@ -737,7 +761,6 @@ export default function Inventory() {
   return (
     <div className="min-h-screen bg-gray-100 p-4 md:p-6">
       <div className="max-w-7xl mx-auto space-y-6">
-        {/* Encabezado */}
         <div className="flex flex-wrap justify-between items-center bg-white p-4 rounded-xl shadow gap-4">
           <div className="flex items-center gap-3">
             {companyConfig.logoUrl && (
@@ -749,10 +772,10 @@ export default function Inventory() {
             )}
             <div>
               <h1 className="text-xl font-bold text-gray-900">
-                Productos, Inventario y Notas de Compra — {companyConfig.companyName}
+                Productos, Servicios e Inventario — {companyConfig.companyName}
               </h1>
               <p className="text-xs text-gray-500">
-                Carga notas numeradas con número de serie, crea productos nuevos, corrige o elimina notas e imprime en cualquier momento
+                Carga notas numeradas con número de serie, registra Servicios sin stock físico, corrige o elimina notas
               </p>
             </div>
           </div>
@@ -834,7 +857,6 @@ export default function Inventory() {
           </div>
         )}
 
-        {/* Constructor / Editor de Nota Completa de Compra */}
         <div
           className={`bg-white p-6 rounded-xl shadow border space-y-5 ${
             editingNoteId ? 'border-amber-400 ring-2 ring-amber-200' : 'border-gray-100'
@@ -845,10 +867,10 @@ export default function Inventory() {
               <h2 className="text-lg font-bold text-gray-900">
                 {editingNoteId
                   ? `Corrigiendo Nota de Compra N° ${noteNumber}`
-                  : 'Cargar Nota Completa de Compra / Ingreso'}
+                  : 'Cargar Nota Completa de Compra / Servicio'}
               </h2>
               <p className="text-xs text-gray-500">
-                Asigna el N° de Nota de Compra, selecciona o escribe el proveedor y agrega productos nuevos o existentes
+                Asigna el N° de Nota, selecciona o escribe proveedor y agrega equipos o Servicios
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -873,7 +895,6 @@ export default function Inventory() {
             </div>
           </div>
 
-          {/* Encabezado de la Nota con N° de Nota de Compra y Proveedor vinculado */}
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3 bg-gray-50 p-4 rounded-lg border">
             <div>
               <label className="block text-xs font-bold text-indigo-900 mb-1">
@@ -964,11 +985,27 @@ export default function Inventory() {
             </div>
           </div>
 
-          {/* Formulario para agregar ítem a la nota (incluye Número de Serie) */}
           <form
             onSubmit={handleAddLineToNote}
             className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
           >
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Categoría
+              </label>
+              <select
+                value={lineCategory}
+                onChange={e => handleLineCategoryChange(e.target.value)}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                {categories.map(cat => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="md:col-span-2">
               <label className="block text-xs font-semibold text-gray-700 mb-1">
                 Existente (Opcional)
@@ -981,7 +1018,7 @@ export default function Inventory() {
                 <option value="">-- Nuevo o escribir --</option>
                 {items.map(prod => (
                   <option key={prod.id} value={prod.id}>
-                    {prod.name} (Stock: {prod.stock})
+                    {prod.name} {prod.category === 'Servicios' ? '(Servicio)' : `(Stock: ${prod.stock})`}
                   </option>
                 ))}
               </select>
@@ -989,27 +1026,32 @@ export default function Inventory() {
 
             <div className="md:col-span-3">
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Producto (Nuevo o Existente)
+                {lineCategory === 'Servicios' ? 'Servicio Técnico' : 'Producto'}
               </label>
               <input
                 type="text"
                 value={lineName}
                 onChange={e => setLineName(e.target.value)}
-                placeholder="Ej. Laptop Dell Latitude 5420"
+                placeholder={
+                  lineCategory === 'Servicios'
+                    ? 'Ej. Mantenimiento preventivo / Formateo'
+                    : 'Ej. Laptop Dell Latitude 5420'
+                }
                 className="w-full p-2 border border-gray-300 rounded-lg text-sm"
               />
             </div>
 
-            <div className="md:col-span-2">
+            <div className="md:col-span-1">
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                N° de Serie (Opcional)
+                N° Serie
               </label>
               <input
                 type="text"
-                value={lineSerial}
+                disabled={lineCategory === 'Servicios'}
+                value={lineCategory === 'Servicios' ? '' : lineSerial}
                 onChange={e => setLineSerial(e.target.value)}
-                placeholder="Ej. SN-8849201"
-                className="w-full p-2 border border-gray-300 rounded-lg text-sm font-mono"
+                placeholder={lineCategory === 'Servicios' ? 'N/A' : 'SN-...'}
+                className="w-full p-2 border border-gray-300 rounded-lg text-sm font-mono disabled:bg-gray-100"
               />
             </div>
 
@@ -1041,7 +1083,7 @@ export default function Inventory() {
               />
             </div>
 
-            <div className="md:col-span-3 flex gap-2">
+            <div className="md:col-span-2 flex gap-2">
               <div className="flex-1">
                 <label className="block text-xs font-semibold text-gray-700 mb-1">
                   P. Venta
@@ -1065,13 +1107,13 @@ export default function Inventory() {
             </div>
           </form>
 
-          {/* Detalle de ítems agregados a la nota actual */}
           {draftLines.length > 0 && (
             <div className="border rounded-lg overflow-hidden">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-gray-100 border-b text-xs uppercase text-gray-600">
-                    <th className="p-2.5">Producto</th>
+                    <th className="p-2.5">Ítem</th>
+                    <th className="p-2.5">Categoría</th>
                     <th className="p-2.5">N° Serie</th>
                     <th className="p-2.5">Catálogo</th>
                     <th className="p-2.5 text-center">Cant.</th>
@@ -1083,14 +1125,17 @@ export default function Inventory() {
                 <tbody className="divide-y">
                   {draftLines.map(line => (
                     <tr key={line.tempId}>
-                      <td className="p-2.5 font-semibold text-gray-900">
-                        {line.itemName}
-                      </td>
+                      <td className="p-2.5 font-semibold text-gray-900">{line.itemName}</td>
+                      <td className="p-2.5 text-xs text-gray-600">{line.category}</td>
                       <td className="p-2.5 font-mono text-xs text-blue-700">
-                        {line.serialNumber || '—'}
+                        {line.category === 'Servicios' ? 'Sin stock físico' : line.serialNumber || '—'}
                       </td>
                       <td className="p-2.5 text-xs">
-                        {line.isNewProduct ? (
+                        {line.category === 'Servicios' ? (
+                          <span className="bg-purple-100 text-purple-800 px-2 py-0.5 rounded font-bold">
+                            Servicio
+                          </span>
+                        ) : line.isNewProduct ? (
                           <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
                             Nuevo (se creará)
                           </span>
@@ -1101,9 +1146,7 @@ export default function Inventory() {
                         )}
                       </td>
                       <td className="p-2.5 text-center font-bold">{line.quantity}</td>
-                      <td className="p-2.5 text-right">
-                        Bs. {line.unitCost.toFixed(2)}
-                      </td>
+                      <td className="p-2.5 text-right">Bs. {line.unitCost.toFixed(2)}</td>
                       <td className="p-2.5 text-right font-bold">
                         Bs. {(line.quantity * line.unitCost).toFixed(2)}
                       </td>
@@ -1156,7 +1199,6 @@ export default function Inventory() {
           )}
         </div>
 
-        {/* Stock Actual en Inventario */}
         <div className="bg-white p-6 rounded-xl shadow border border-gray-100">
           <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
             <h2 className="text-lg font-bold text-gray-900">
@@ -1192,7 +1234,7 @@ export default function Inventory() {
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-gray-50 border-b text-xs uppercase text-gray-600">
-                    <th className="p-2.5">Producto</th>
+                    <th className="p-2.5">Producto / Servicio</th>
                     <th className="p-2.5">N° Serie</th>
                     <th className="p-2.5">Categoría</th>
                     <th className="p-2.5 text-center">Stock</th>
@@ -1205,10 +1247,12 @@ export default function Inventory() {
                     <tr key={prod.id} className="hover:bg-gray-50">
                       <td className="p-2.5 font-medium text-gray-900">{prod.name}</td>
                       <td className="p-2.5 font-mono text-xs text-blue-700">
-                        {prod.serial_number || '—'}
+                        {prod.category === 'Servicios' ? '—' : prod.serial_number || '—'}
                       </td>
                       <td className="p-2.5 text-xs text-gray-600">{prod.category}</td>
-                      <td className="p-2.5 text-center font-bold">{prod.stock}</td>
+                      <td className="p-2.5 text-center font-bold">
+                        {prod.category === 'Servicios' ? 'Servicio' : prod.stock}
+                      </td>
                       <td className="p-2.5 text-right">
                         Bs. {Number(prod.cost || 0).toFixed(2)}
                       </td>
@@ -1224,7 +1268,6 @@ export default function Inventory() {
         </div>
       </div>
 
-      {/* Modal: Historial de Notas de Compra para Consultar, Corregir, Eliminar e Imprimir */}
       {showHistoryModal && (
         <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
           <div className="bg-white rounded-xl shadow-2xl max-w-5xl w-full p-6 border border-gray-200 my-8 space-y-4">
@@ -1334,7 +1377,6 @@ export default function Inventory() {
         </div>
       )}
 
-      {/* Modal Imprimible: Nota de Compra */}
       {activePurchaseNote && (
         <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
           <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full p-6 border border-gray-300 my-8">
@@ -1405,7 +1447,7 @@ export default function Inventory() {
                 <thead>
                   <tr className="bg-gray-100 border-b border-gray-300 font-bold uppercase">
                     <th className="p-2 border-r border-gray-300 text-center">Cant.</th>
-                    <th className="p-2 border-r border-gray-300">Producto</th>
+                    <th className="p-2 border-r border-gray-300">Producto / Servicio</th>
                     <th className="p-2 border-r border-gray-300">N° Serie</th>
                     <th className="p-2 border-r border-gray-300 text-right">Costo Unit.</th>
                     <th className="p-2 text-right">Subtotal</th>
@@ -1419,7 +1461,7 @@ export default function Inventory() {
                       </td>
                       <td className="p-2 border-r border-gray-300">{it.name}</td>
                       <td className="p-2 border-r border-gray-300 font-mono text-blue-800">
-                        {it.serialNumber || '—'}
+                        {it.category === 'Servicios' ? 'Servicio' : it.serialNumber || '—'}
                       </td>
                       <td className="p-2 border-r border-gray-300 text-right">
                         Bs. {Number(it.unitCost || 0).toFixed(2)}
