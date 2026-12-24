@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { supabase } from '../lib/supabase';
 
 interface InventoryItem {
@@ -417,6 +419,167 @@ export default function Cashbox() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDownloadSaleNotePdf = (note: CompletedSaleNote) => {
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+    const currency = companyConfig.currency || 'Bs.';
+    const marginX = 40;
+    let y = 46;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.text((companyConfig.companyName || 'REUTILIZANET').toUpperCase(), marginX, y);
+
+    doc.setFontSize(10);
+    doc.setFillColor(17, 24, 39);
+    doc.setTextColor(255, 255, 255);
+    doc.rect(415, y - 14, 140, 22, 'F');
+    doc.text('NOTA DE VENTA', 485, y + 1, { align: 'center' });
+    doc.setTextColor(17, 24, 39);
+
+    y += 18;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    if (companyConfig.nit) {
+      doc.text(`NIT: ${companyConfig.nit}`, marginX, y);
+      y += 13;
+    }
+    if (companyConfig.address) {
+      doc.text(companyConfig.address, marginX, y);
+      y += 13;
+    }
+    if (companyConfig.phone) {
+      doc.text(`Tel: ${companyConfig.phone}`, marginX, y);
+      y += 13;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.text(`N° ${note.noteNumber}`, 555, 66, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.text(new Date(note.createdAt).toLocaleString(), 555, 80, { align: 'right' });
+
+    y = Math.max(y, 96) + 8;
+    doc.setDrawColor(31, 41, 55);
+    doc.setLineWidth(1.5);
+    doc.line(marginX, y, 555, y);
+
+    y += 18;
+    doc.setFillColor(249, 250, 251);
+    doc.setDrawColor(209, 213, 219);
+    doc.setLineWidth(0.75);
+    doc.rect(marginX, y - 10, 515, note.notes ? 56 : 42, 'FD');
+
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Cliente:', marginX + 10, y + 4);
+    doc.setFont('helvetica', 'normal');
+    doc.text(note.clientName || 'Cliente General', marginX + 55, y + 4);
+
+    doc.setFont('helvetica', 'bold');
+    doc.text('NIT/CI:', 310, y + 4);
+    doc.setFont('helvetica', 'normal');
+    doc.text(note.clientNitCi || '—', 350, y + 4);
+
+    doc.setFont('helvetica', 'bold');
+    doc.text('Pago:', marginX + 10, y + 20);
+    doc.setFont('helvetica', 'normal');
+    doc.text(note.paymentMethod || 'Efectivo', marginX + 55, y + 20);
+
+    const conditionLabel =
+      note.paymentCondition ||
+      (note.pendingBalance > 0.009 ? 'Crédito Pendiente' : 'Contado');
+    doc.setFont('helvetica', 'bold');
+    doc.text('Condición:', 310, y + 20);
+    doc.setFont('helvetica', 'normal');
+    doc.text(conditionLabel, 365, y + 20);
+
+    if (note.notes) {
+      doc.setFont('helvetica', 'bold');
+      doc.text('Observaciones:', marginX + 10, y + 36);
+      doc.setFont('helvetica', 'normal');
+      doc.text(note.notes, marginX + 82, y + 36, { maxWidth: 460 });
+    }
+
+    y += note.notes ? 72 : 58;
+
+    const tableRows = note.items.map(it => [
+      String(it.quantity),
+      `${it.productName}${it.serialNumber ? ` (S/N: ${it.serialNumber})` : ''}`,
+      `${currency} ${Number(it.unitPrice || 0).toFixed(2)}`,
+      `${currency} ${Number(it.subtotal || 0).toFixed(2)}`
+    ]);
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: marginX, right: marginX },
+      head: [['CANT.', 'PRODUCTO / SERVICIO', 'P. UNIT.', 'SUBTOTAL']],
+      body: tableRows,
+      styles: { fontSize: 9, cellPadding: 6, textColor: [17, 24, 39] },
+      headStyles: { fillColor: [243, 244, 246], textColor: [17, 24, 39], fontStyle: 'bold' },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 55 },
+        1: { halign: 'left' },
+        2: { halign: 'right', cellWidth: 95 },
+        3: { halign: 'right', cellWidth: 95 }
+      }
+    });
+
+    const finalY = ((doc as any).lastAutoTable?.finalY ?? y + 40) + 12;
+    let footerY = finalY;
+
+    if (note.pendingBalance > 0.009) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.text(
+        `Pagado / A cuenta: ${currency} ${Number(note.amountPaid || 0).toFixed(2)}`,
+        555,
+        footerY,
+        { align: 'right' }
+      );
+      footerY += 15;
+      doc.text(
+        `Saldo Pendiente: ${currency} ${Number(note.pendingBalance || 0).toFixed(2)}`,
+        555,
+        footerY,
+        { align: 'right' }
+      );
+      footerY += 18;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11.5);
+    doc.text(
+      `TOTAL: ${currency} ${Number(note.totalAmount || 0).toFixed(2)}`,
+      555,
+      footerY,
+      { align: 'right' }
+    );
+
+    footerY += 24;
+    if (companyConfig.bankDetails) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text('Datos para Transferencia / Pago QR:', marginX, footerY);
+      footerY += 13;
+      doc.setFont('helvetica', 'normal');
+      doc.text(companyConfig.bankDetails, marginX, footerY, { maxWidth: 515 });
+      footerY += 20;
+    }
+
+    if (companyConfig.warrantyNotes) {
+      doc.setDrawColor(209, 213, 219);
+      doc.line(marginX, footerY - 6, 555, footerY - 6);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text('Garantía:', marginX, footerY + 6);
+      doc.setFont('helvetica', 'normal');
+      doc.text(companyConfig.warrantyNotes, marginX + 44, footerY + 6, { maxWidth: 470 });
+    }
+
+    doc.save(`${note.noteNumber || 'Nota-de-Venta'}.pdf`);
   };
 
   const handleAddMiscIncome = async (e: React.FormEvent) => {
@@ -1290,6 +1453,13 @@ export default function Cashbox() {
             </div>
 
             <div className="flex justify-end gap-2 pt-4 mt-4 border-t no-print-sale-note">
+              <button
+                type="button"
+                onClick={() => handleDownloadSaleNotePdf(activeSaleNote)}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded text-sm font-semibold"
+              >
+                Descargar PDF
+              </button>
               <button
                 type="button"
                 onClick={() => window.print()}
