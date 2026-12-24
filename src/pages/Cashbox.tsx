@@ -51,3 +51,5 @@ const saleNoteModalActions = (
     </button>
   </div>
 );
+
+export default Cashbox;
