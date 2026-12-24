@@ -83,7 +83,20 @@ export default function Inventory() {
   const [selectedCategory, setSelectedCategory] = useState('Todas');
   const [loading, setLoading] = useState(true);
   const [statusBanner, setStatusBanner] = useState('');
+  const [errorBanner, setErrorBanner] = useState('');
 
+  // Modal de edición directa de producto/servicio en catálogo
+  const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
+  const [editItemName, setEditItemName] = useState('');
+  const [editItemCategory, setEditItemCategory] = useState('Laptops');
+  const [editItemCondition, setEditItemCondition] = useState('Medio uso');
+  const [editItemCost, setEditItemCost] = useState('0');
+  const [editItemPrice, setEditItemPrice] = useState('0');
+  const [editItemStock, setEditItemStock] = useState('0');
+  const [editItemSerial, setEditItemSerial] = useState('');
+  const [savingItemEdit, setSavingItemEdit] = useState(false);
+
+  // Corrección de nota de compra existente
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [originalNoteBeforeEdit, setOriginalNoteBeforeEdit] = useState<PurchaseNote | null>(null);
 
@@ -174,6 +187,7 @@ export default function Inventory() {
 
   const loadInitialData = async () => {
     setLoading(true);
+    setErrorBanner('');
     try {
       const [invRes, settingsRes, purRes, supRes] = await Promise.all([
         supabase.from('inventory').select('*').order('name', { ascending: true }),
@@ -184,6 +198,8 @@ export default function Inventory() {
 
       if (!invRes.error && Array.isArray(invRes.data)) {
         setItems(invRes.data);
+      } else if (invRes.error) {
+        setErrorBanner(`Error cargando inventario: ${invRes.error.message}`);
       }
 
       const localSups = loadLocalSuppliers();
@@ -283,6 +299,98 @@ export default function Inventory() {
     } finally {
       setLoading(false);
     }
+  };
+
+  // --- Edición directa y ajuste rápido de stock en catálogo ---
+  const openEditInventoryModal = (prod: InventoryItem) => {
+    setEditingItem(prod);
+    setEditItemName(prod.name || '');
+    setEditItemCategory(prod.category || 'Laptops');
+    setEditItemCondition(prod.condition || (prod.category === 'Servicios' ? 'Servicio' : 'Medio uso'));
+    setEditItemCost(String(prod.cost ?? 0));
+    setEditItemPrice(String(prod.price ?? 0));
+    setEditItemStock(String(prod.stock ?? 0));
+    setEditItemSerial(prod.serial_number || '');
+  };
+
+  const handleSaveInventoryItemEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem) return;
+    const cleanName = editItemName.trim();
+    if (!cleanName) {
+      alert('El nombre del producto o servicio es obligatorio.');
+      return;
+    }
+
+    const isService = editItemCategory === 'Servicios';
+    const nextCost = Math.max(0, Number(editItemCost) || 0);
+    const nextPrice = Math.max(0, Number(editItemPrice) || 0);
+    const nextStock = isService ? 0 : Math.max(0, Math.floor(Number(editItemStock) || 0));
+
+    setSavingItemEdit(true);
+    setErrorBanner('');
+    setStatusBanner('');
+
+    try {
+      const payload: any = {
+        name: cleanName,
+        category: editItemCategory,
+        condition: isService ? 'Servicio' : editItemCondition,
+        cost: nextCost,
+        price: nextPrice,
+        stock: nextStock,
+        serial_number: isService ? null : editItemSerial.trim() || null
+      };
+
+      const { data, error } = await supabase
+        .from('inventory')
+        .update(payload)
+        .eq('id', editingItem.id)
+        .select()
+        .maybeSingle();
+
+      if (error) {
+        setErrorBanner(`No se pudo actualizar en Supabase: ${error.message}`);
+        return;
+      }
+
+      const updatedRow: InventoryItem = data
+        ? { ...editingItem, ...data }
+        : {
+            ...editingItem,
+            ...payload,
+            serial_number: payload.serial_number || undefined
+          };
+
+      setItems(prev => prev.map(i => (i.id === editingItem.id ? updatedRow : i)));
+      setStatusBanner(`"${cleanName}" actualizado correctamente en inventario.`);
+      setEditingItem(null);
+    } finally {
+      setSavingItemEdit(false);
+    }
+  };
+
+  const handleQuickStockDelta = async (prod: InventoryItem, delta: number) => {
+    if (prod.category === 'Servicios') return;
+    const nextStock = Math.max(0, Number(prod.stock || 0) + delta);
+    setErrorBanner('');
+    setStatusBanner('');
+
+    const { data, error } = await supabase
+      .from('inventory')
+      .update({ stock: nextStock })
+      .eq('id', prod.id)
+      .select()
+      .maybeSingle();
+
+    if (error) {
+      setErrorBanner(`Error ajustando stock de "${prod.name}": ${error.message}`);
+      return;
+    }
+
+    const updatedRow = data ? { ...prod, ...data, stock: nextStock } : { ...prod, stock: nextStock };
+    setItems(prev => prev.map(i => (i.id === prod.id ? updatedRow : i)));
+    setStatusBanner(`Stock de "${prod.name}" actualizado a ${nextStock}.`);
   };
 
   const handleSelectExistingProduct = (productId: string) => {
@@ -449,12 +557,16 @@ export default function Inventory() {
         updateFields.serial_number = nextSerial;
       }
 
-      const { data: updData } = await supabase
+      const { data: updData, error } = await supabase
         .from('inventory')
         .update(updateFields)
         .eq('id', existingProd.id)
         .select()
         .maybeSingle();
+
+      if (error) {
+        setErrorBanner(`Error actualizando "${productName}": ${error.message}`);
+      }
 
       const updatedList = [...currentList];
       updatedList[matchIndex] = updData
@@ -463,7 +575,7 @@ export default function Inventory() {
       return updatedList;
     }
 
-    if (deltaQty > 0) {
+    if (deltaQty > 0 || isService) {
       const insertPayload: any = {
         name: productName.trim(),
         category: fallbackMeta?.category || 'Laptops',
@@ -479,11 +591,15 @@ export default function Inventory() {
         insertPayload.serial_number = fallbackMeta.serialNumber;
       }
 
-      const { data: insData } = await supabase
+      const { data: insData, error } = await supabase
         .from('inventory')
         .insert([insertPayload])
         .select()
         .maybeSingle();
+
+      if (error) {
+        setErrorBanner(`Error creando "${productName}": ${error.message}`);
+      }
 
       return [
         ...currentList,
@@ -521,6 +637,7 @@ export default function Inventory() {
 
     setSavingNote(true);
     setStatusBanner('');
+    setErrorBanner('');
     try {
       let updatedItems = [...items];
       if (revertStock) {
@@ -599,6 +716,7 @@ export default function Inventory() {
 
     setSavingNote(true);
     setStatusBanner('');
+    setErrorBanner('');
     const isEditing = Boolean(editingNoteId);
     const noteId = editingNoteId || cleanNoteNum;
     const nowIso =
@@ -775,7 +893,7 @@ export default function Inventory() {
                 Productos, Servicios e Inventario — {companyConfig.companyName}
               </h1>
               <p className="text-xs text-gray-500">
-                Carga notas numeradas con número de serie, registra Servicios sin stock físico, corrige o elimina notas
+                Edita stock o precios directo en catálogo, registra Servicios sin stock físico, corrige o elimina notas de compra
               </p>
             </div>
           </div>
@@ -833,6 +951,15 @@ export default function Inventory() {
           </div>
         </div>
 
+        {errorBanner && (
+          <div className="bg-red-50 border border-red-300 text-red-900 px-4 py-3 rounded-xl flex justify-between items-center text-sm font-medium">
+            <span>{errorBanner}</span>
+            <button type="button" onClick={() => setErrorBanner('')} className="text-xs font-bold underline">
+              Cerrar
+            </button>
+          </div>
+        )}
+
         {statusBanner && (
           <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-4 py-3 rounded-xl flex flex-wrap justify-between items-center gap-2 text-sm font-medium">
             <span>{statusBanner}</span>
@@ -857,6 +984,7 @@ export default function Inventory() {
           </div>
         )}
 
+        {/* Constructor / Editor de Nota Completa de Compra */}
         <div
           className={`bg-white p-6 rounded-xl shadow border space-y-5 ${
             editingNoteId ? 'border-amber-400 ring-2 ring-amber-200' : 'border-gray-100'
@@ -1199,6 +1327,7 @@ export default function Inventory() {
           )}
         </div>
 
+        {/* Catálogo y Stock Actual con edición rápida y modal */}
         <div className="bg-white p-6 rounded-xl shadow border border-gray-100">
           <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
             <h2 className="text-lg font-bold text-gray-900">
@@ -1240,6 +1369,7 @@ export default function Inventory() {
                     <th className="p-2.5 text-center">Stock</th>
                     <th className="p-2.5 text-right">Costo</th>
                     <th className="p-2.5 text-right">Precio Venta</th>
+                    <th className="p-2.5 text-center">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -1251,13 +1381,46 @@ export default function Inventory() {
                       </td>
                       <td className="p-2.5 text-xs text-gray-600">{prod.category}</td>
                       <td className="p-2.5 text-center font-bold">
-                        {prod.category === 'Servicios' ? 'Servicio' : prod.stock}
+                        {prod.category === 'Servicios' ? (
+                          <span className="bg-purple-100 text-purple-800 px-2 py-0.5 rounded text-xs">
+                            Servicio
+                          </span>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStockDelta(prod, -1)}
+                              className="w-6 h-6 rounded bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold text-xs"
+                              title="Restar 1"
+                            >
+                              -
+                            </button>
+                            <span className="min-w-[24px]">{prod.stock}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStockDelta(prod, 1)}
+                              className="w-6 h-6 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-800 font-bold text-xs"
+                              title="Aumentar 1"
+                            >
+                              +
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td className="p-2.5 text-right">
                         Bs. {Number(prod.cost || 0).toFixed(2)}
                       </td>
                       <td className="p-2.5 text-right font-semibold text-emerald-700">
                         Bs. {Number(prod.price || 0).toFixed(2)}
+                      </td>
+                      <td className="p-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => openEditInventoryModal(prod)}
+                          className="bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold px-2.5 py-1 rounded"
+                        >
+                          Editar
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -1268,6 +1431,142 @@ export default function Inventory() {
         </div>
       </div>
 
+      {/* Modal Editar Producto / Servicio en Inventario */}
+      {editingItem && (
+        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <form
+            onSubmit={handleSaveInventoryItemEdit}
+            className="bg-white rounded-xl shadow-2xl max-w-lg w-full p-6 border border-gray-200 space-y-4"
+          >
+            <div className="flex justify-between items-center border-b pb-2">
+              <h2 className="text-lg font-bold text-gray-900">Editar Ítem del Catálogo</h2>
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="text-sm font-bold text-gray-500 hover:text-gray-900"
+              >
+                Cerrar
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Nombre</label>
+                <input
+                  type="text"
+                  value={editItemName}
+                  onChange={e => setEditItemName(e.target.value)}
+                  className="w-full p-2 border border-gray-300 rounded-lg"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Categoría</label>
+                  <select
+                    value={editItemCategory}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setEditItemCategory(val);
+                      if (val === 'Servicios') {
+                        setEditItemCondition('Servicio');
+                        setEditItemStock('0');
+                        setEditItemSerial('');
+                      }
+                    }}
+                    className="w-full p-2 border border-gray-300 rounded-lg bg-white"
+                  >
+                    {categories.map(cat => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Estado</label>
+                  <input
+                    type="text"
+                    disabled={editItemCategory === 'Servicios'}
+                    value={editItemCategory === 'Servicios' ? 'Servicio' : editItemCondition}
+                    onChange={e => setEditItemCondition(e.target.value)}
+                    className="w-full p-2 border border-gray-300 rounded-lg disabled:bg-gray-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Stock</label>
+                  <input
+                    type="number"
+                    min="0"
+                    disabled={editItemCategory === 'Servicios'}
+                    value={editItemCategory === 'Servicios' ? '0' : editItemStock}
+                    onChange={e => setEditItemStock(e.target.value)}
+                    className="w-full p-2 border border-gray-300 rounded-lg disabled:bg-gray-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Costo (Bs.)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={editItemCost}
+                    onChange={e => setEditItemCost(e.target.value)}
+                    className="w-full p-2 border border-gray-300 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">P. Venta (Bs.)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={editItemPrice}
+                    onChange={e => setEditItemPrice(e.target.value)}
+                    className="w-full p-2 border border-gray-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">N° Serie</label>
+                <input
+                  type="text"
+                  disabled={editItemCategory === 'Servicios'}
+                  value={editItemCategory === 'Servicios' ? '' : editItemSerial}
+                  onChange={e => setEditItemSerial(e.target.value)}
+                  className="w-full p-2 border border-gray-300 rounded-lg font-mono disabled:bg-gray-100"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t">
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="bg-gray-200 hover:bg-gray-300 text-gray-800 px-4 py-2 rounded-lg text-sm font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingItemEdit}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-bold disabled:bg-gray-300"
+              >
+                {savingItemEdit ? 'Guardando...' : 'Guardar Cambios'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Historial de Notas de Compra */}
       {showHistoryModal && (
         <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
           <div className="bg-white rounded-xl shadow-2xl max-w-5xl w-full p-6 border border-gray-200 my-8 space-y-4">
@@ -1377,6 +1676,7 @@ export default function Inventory() {
         </div>
       )}
 
+      {/* Modal Imprimible: Nota de Compra */}
       {activePurchaseNote && (
         <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 z-50 overflow-y-auto">
           <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full p-6 border border-gray-300 my-8">
